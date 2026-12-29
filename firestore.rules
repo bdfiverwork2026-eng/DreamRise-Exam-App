@@ -1,0 +1,160 @@
+rules_version = '2';
+
+// DreamRise Exam App — Firestore security rules.
+// The Hub (Apps Script with a service account) bypasses these rules; it does
+// grading, ranking, PIN setup and form import. Everything a browser can do is
+// limited here.
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    // ───────── helpers ─────────
+    function signedIn() { return request.auth != null; }
+    function isAnon() { return signedIn() && request.auth.token.firebase.sign_in_provider == 'anonymous'; }
+    function isAdmin() { return signedIn() && exists(/databases/$(db)/documents/admins/$(request.auth.uid)); }
+    function studentDoc() { return get(/databases/$(db)/documents/students/$(request.auth.uid)); }
+    function isStudent() {
+      return signedIn() && !isAnon() && exists(/databases/$(db)/documents/students/$(request.auth.uid))
+        && studentDoc().data.status == 'active';
+    }
+    // students sign in as <phone11>@student.dreamrise.app
+    function myPhone() { return request.auth.token.email.split('@')[0]; }
+    function exam(id) { return get(/databases/$(db)/documents/exams/$(id)).data; }
+    function live(e) { return e.status == 'published' && e.on == true; }
+    function inBatch(e) { return isStudent() && studentDoc().data.batches.hasAny(e.batches); }
+    function mayEnter(e) {
+      return live(e) && (
+        (e.visibility == 'batch' && inBatch(e)) ||
+        (e.visibility != 'batch' && (isStudent() || isAnon()))
+      );
+    }
+    function started(e) { return request.time >= e.start; }
+    function ended(e) { return request.time > e.end; }
+    function keyOpen(e) { return e.keyPub == '1' || (e.keyPub != '0' && e.keyMode == 'auto' && ended(e)); }
+    function rankOpen(e) { return e.rankMode != 'never' && (e.rankPub == '1' || (e.rankPub != '0' && e.rankMode == 'auto' && ended(e))); }
+    function onlyKeys(list) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(list); }
+
+    // ───────── settings / admins ─────────
+    match /settings/{doc} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /admins/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow write: if false;            // added by the Hub or the Firebase console
+    }
+
+    // ───────── students & batches ─────────
+    match /students/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      // self-registration: always starts as pending with no batch
+      allow create: if signedIn() && !isAnon() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['phone', 'name', 'district', 'status', 'batches', 'createdAt', 'pinSet'])
+        && request.resource.data.status == 'pending'
+        && request.resource.data.batches.size() == 0
+        && request.resource.data.phone == myPhone()
+        && request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 60
+        && request.resource.data.district is string && request.resource.data.district.size() <= 40;
+      allow update, delete: if isAdmin();
+    }
+    match /batches/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /notices/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // ───────── exams ─────────
+    match /exams/{id} {
+      allow read: if resource.data.status == 'published' || isAdmin();
+      allow write: if isAdmin();
+    }
+    match /slugs/{slug} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    // questions: only after the start, only for those who may sit the exam
+    match /examQ/{id} {
+      allow read: if isAdmin() || (mayEnter(exam(id)) && started(exam(id)));
+      allow write: if isAdmin();
+    }
+    // correct answers + explanations: only when the answer key is open
+    match /examKey/{id} {
+      allow read: if isAdmin() || (signedIn() && keyOpen(exam(id)) && exam(id).status == 'published');
+      allow write: if isAdmin();
+    }
+    // form link and other admin-only data
+    match /examPriv/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    // ───────── attempts ─────────
+    // id = <examId>_<uid>; one attempt per account per exam
+    match /attempts/{aid} {
+      // get by id works even before the attempt exists; list only for own rows
+      allow get: if signedIn() && (aid.split('_')[1] == request.auth.uid || isAdmin());
+      allow list: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+
+      allow create: if signedIn()
+        && aid == request.resource.data.examId + '_' + request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['examId', 'uid', 'name', 'district', 'phone', 'startedAt', 'status',
+                                                 'answers', 'tabWarnings', 'extraMin', 'practice', 'guest', 'source', 'device', 'graded'])
+        && mayEnter(exam(request.resource.data.examId))
+        && started(exam(request.resource.data.examId))
+        && request.resource.data.startedAt == request.time
+        && request.resource.data.status == 'active'
+        && request.resource.data.graded == false
+        && request.resource.data.extraMin == 0
+        && request.resource.data.tabWarnings == 0
+        && request.resource.data.answers is map
+        && request.resource.data.practice == ended(exam(request.resource.data.examId))
+        && request.resource.data.guest == isAnon()
+        && (isAnon() || request.resource.data.phone == myPhone())
+        && request.resource.data.name is string && request.resource.data.name.size() <= 60;
+
+      // the student saves answers until the deadline (+2 min grace), then submits once
+      allow update: if signedIn() && resource.data.uid == request.auth.uid && (
+        (
+          resource.data.status == 'active'
+          && request.time <= resource.data.startedAt
+               + duration.value(exam(resource.data.examId).minutes + resource.data.extraMin + 2, 'm')
+          && onlyKeys(['answers', 'tabWarnings', 'status', 'submittedAt', 'reason'])
+          && request.resource.data.answers is map
+          && request.resource.data.tabWarnings is int
+          && (request.resource.data.status == 'active'
+              || (request.resource.data.status == 'submitted' && request.resource.data.submittedAt == request.time))
+        ) || (
+          // extra questions after the MCQ part, once, within 20 minutes
+          resource.data.status == 'submitted'
+          && !('extras' in resource.data)
+          && request.time <= resource.data.submittedAt + duration.value(20, 'm')
+          && onlyKeys(['extras', 'extrasAt'])
+          && request.resource.data.extras is map
+          && request.resource.data.extrasAt == request.time
+        )
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    // ───────── results (written by the Hub) ─────────
+    match /results/{aid} {
+      allow get: if signedIn() && (aid.split('_')[1] == request.auth.uid || isAdmin());
+      allow list: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow write: if false;
+    }
+    // merit list and public result search — written by the Hub at any time,
+    // readable only while the ranking of that exam is open
+    match /ranks/{examId} {
+      allow get: if rankOpen(exam(examId));
+      allow list, write: if false;
+    }
+    // <examId>_<phone11>
+    match /portal/{pid} {
+      allow get: if rankOpen(exam(resource.data.examId)) || isAdmin();
+      allow list, write: if false;
+    }
+  }
+}

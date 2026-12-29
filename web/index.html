@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1f3d">
+<meta name="robots" content="noindex">
+<title>DreamRise</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/img/icon-192.png">
+<link rel="apple-touch-icon" href="/img/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="in">
+    <a href="/" id="homeLink"><img src="/img/logo-dark.png" alt="DreamRise"></a>
+    <div class="ttl" id="topTitle"></div>
+    <span class="who" id="who"></span>
+    <button class="tbtn hide" id="logoutBtn" type="button">বের হন</button>
+  </div>
+</header>
+
+<main id="main">
+  <!-- loading -->
+  <section class="screen on" id="s-load"><div id="loadBox"></div></section>
+
+  <!-- error -->
+  <section class="screen" id="s-error">
+    <div class="card center">
+      <div style="font-size:42px">⚠️</div>
+      <h2 id="errTitle">কিছু একটা সমস্যা হয়েছে</h2>
+      <p class="mut" id="errMsg"></p>
+      <div class="acts" style="justify-content:center">
+        <button class="btn ghost" id="errRetry" type="button">আবার চেষ্টা করুন</button>
+        <a class="btn ghost" href="/">হোম পাতা</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ student auth ═══ -->
+  <section class="screen" id="s-auth">
+    <div class="hero">
+      <h1>DreamRise পরীক্ষা</h1>
+      <p class="mut" style="margin:0">মোবাইল নম্বর আর PIN দিয়ে ঢুকুন</p>
+    </div>
+    <div class="card">
+      <div class="tabs" id="authTabs"><button type="button" data-t="login" class="on">লগইন</button><button type="button" data-t="reg">নতুন নিবন্ধন</button></div>
+      <div id="authLogin">
+        <label class="f" for="lPhone">মোবাইল নম্বর (WhatsApp)</label>
+        <input class="inp" id="lPhone" inputmode="tel" autocomplete="tel" placeholder="01XXXXXXXXX">
+        <label class="f" for="lPin">PIN</label>
+        <input class="inp" id="lPin" type="password" inputmode="numeric" autocomplete="current-password" placeholder="৪–৬ সংখ্যার PIN">
+        <div class="err" id="lErr"></div>
+        <button class="btn pri full" id="lBtn" type="button" style="margin-top:14px">লগইন</button>
+        <div id="setpinBox" class="hide">
+          <div class="note info on">প্রথমবার ঢুকছেন, অথবা অ্যাডমিন PIN রিসেট করেছেন। অ্যাডমিনের কাছে যে নাম দিয়েছেন সেটা লিখে নতুন PIN বানান।</div>
+          <label class="f" for="spName">আপনার নাম</label><input class="inp" id="spName">
+          <label class="f" for="spPin">নতুন PIN (৪–৬ সংখ্যা)</label><input class="inp" id="spPin" type="password" inputmode="numeric">
+          <label class="f" for="spPin2">PIN আবার লিখুন</label><input class="inp" id="spPin2" type="password" inputmode="numeric">
+          <div class="err" id="spErr"></div>
+          <button class="btn pri full" id="spBtn" type="button" style="margin-top:14px">PIN সেট করুন</button>
+        </div>
+        <p class="mut small center" style="margin-top:14px">PIN ভুলে গেলে অ্যাডমিনকে জানান, তিনি রিসেট করে দেবেন।</p>
+      </div>
+      <div id="authReg" class="hide">
+        <label class="f" for="rName">নাম</label><input class="inp" id="rName" autocomplete="name">
+        <label class="f" for="rDist">জেলা</label><input class="inp" id="rDist">
+        <label class="f" for="rPhone">মোবাইল নম্বর (WhatsApp)</label><input class="inp" id="rPhone" inputmode="tel" placeholder="01XXXXXXXXX">
+        <div class="row2">
+          <div><label class="f" for="rPin">PIN</label><input class="inp" id="rPin" type="password" inputmode="numeric"></div>
+          <div><label class="f" for="rPin2">আবার PIN</label><input class="inp" id="rPin2" type="password" inputmode="numeric"></div>
+        </div>
+        <div class="err" id="rErr"></div>
+        <button class="btn pri full" id="rBtn" type="button" style="margin-top:14px">নিবন্ধন করুন</button>
+        <p class="mut small center">নিবন্ধনের পর অ্যাডমিন অনুমোদন দিলে পরীক্ষা দেখতে পাবেন।</p>
+      </div>
+    </div>
+    <p class="center small"><a href="/result">🔎 ফোন নম্বর দিয়ে রেজাল্ট খুঁজুন</a></p>
+  </section>
+
+  <section class="screen" id="s-pending">
+    <div class="card center">
+      <div style="font-size:42px">⏳</div>
+      <h2>অনুমোদনের অপেক্ষায়</h2>
+      <p class="mut" id="pendMsg">আপনার নিবন্ধন জমা হয়েছে। অ্যাডমিন অনুমোদন দিলে এখানেই পরীক্ষাগুলো দেখতে পাবেন।</p>
+      <button class="btn ghost" id="pendRetry" type="button">আবার দেখুন</button>
+    </div>
+  </section>
+
+  <!-- ═══ dashboard ═══ -->
+  <section class="screen" id="s-dash">
+    <div class="hero">
+      <h1 id="dHello">স্বাগতম</h1>
+      <p class="mut" id="dSub" style="margin:0 0 6px"></p>
+      <div class="chips" id="dBatches"></div>
+    </div>
+    <div id="dNotices"></div>
+    <div class="tabs" id="dTabs"><button type="button" data-t="exams" class="on">পরীক্ষা</button><button type="button" data-t="progress">অগ্রগতি</button></div>
+    <div id="dExams">
+      <div class="secttl">চলছে ও আসন্ন</div><div id="dNow"></div>
+      <div class="secttl">আগের পরীক্ষা</div><div id="dPast"></div>
+    </div>
+    <div id="dProgress" class="hide"></div>
+  </section>
+
+  <!-- ═══ exam: waiting room ═══ -->
+  <section class="screen" id="s-wait">
+    <div class="card center">
+      <div class="wait-badge"><i></i>শীঘ্রই শুরু</div>
+      <h1 id="wName" style="margin-top:10px">পরীক্ষা</h1>
+      <p class="mut">শুরু হবে <b id="wWhen"></b></p>
+      <div class="wring"><svg viewBox="0 0 120 120"><circle class="bg" cx="60" cy="60" r="52"/><circle class="fg" id="wRing" cx="60" cy="60" r="52"/></svg>
+        <div class="in"><b id="wBig">০০:০০</b><span id="wSub">বাকি</span></div></div>
+      <div class="cd"><div id="cdDBox" class="hide"><b id="cdD">০</b><span>দিন</span></div><div><b id="cdH">০০</b><span>ঘণ্টা</span></div><div><b id="cdM">০০</b><span>মিনিট</span></div><div><b id="cdS">০০</b><span>সেকেন্ড</span></div></div>
+      <div class="chips" id="wChips" style="justify-content:center"></div>
+      <div class="note info" id="wDesc"></div>
+      <p class="mut small">পাতাটা খোলা রাখুন — সময় হলে এখানেই পরীক্ষা খুলে যাবে।</p>
+    </div>
+  </section>
+
+  <!-- ═══ exam: join ═══ -->
+  <section class="screen" id="s-join">
+    <div class="card">
+      <h1 id="jName">পরীক্ষা</h1>
+      <div class="chips" id="jChips"></div>
+      <div class="note info" id="jDesc"></div>
+      <div class="note warn" id="jLate"></div>
+      <div id="jMe" class="hide"></div>
+      <div id="jGuest" class="hide">
+        <label class="f" for="gName">নাম</label><input class="inp" id="gName">
+        <label class="f" for="gDist">জেলা</label><input class="inp" id="gDist">
+        <label class="f" for="gPhone">মোবাইল নম্বর (WhatsApp)</label><input class="inp" id="gPhone" inputmode="tel" placeholder="01XXXXXXXXX">
+        <p class="small mut">অ্যাকাউন্ট থাকলে <a href="#" id="gLogin">লগইন করে দিন</a> — রেজাল্ট ড্যাশবোর্ডে জমা থাকবে।</p>
+      </div>
+      <h3>নিয়ম</h3>
+      <ol id="jRules" class="small" style="padding-left:20px;margin:4px 0 10px"></ol>
+      <label class="cbx"><input type="checkbox" id="jAgree"> আমি নিয়মগুলো পড়েছি</label>
+      <div class="err" id="jErr"></div>
+      <button class="btn pri full" id="jStart" type="button" style="margin-top:12px" disabled>পরীক্ষা শুরু করুন</button>
+    </div>
+  </section>
+
+  <!-- ═══ exam: paper ═══ -->
+  <section class="screen" id="s-exam">
+    <div class="examtop"><div class="tm" id="xTime">০০:০০</div><div class="prog"><i id="xProg"></i></div><div class="cnt" id="xCnt"></div></div>
+    <div id="xList"></div>
+    <div class="card center">
+      <p class="mut small" id="xSaved">উত্তর এই ফোনে জমা হচ্ছে</p>
+      <button class="btn pri full" id="xSubmit" type="button">✅ জমা দিন</button>
+    </div>
+    <button class="btn pri palbtn" id="xPalBtn" type="button">☰ <span id="xPalCnt"></span></button>
+    <div class="wm" id="xWm"></div>
+  </section>
+
+  <!-- ═══ exam: extra questions ═══ -->
+  <section class="screen" id="s-extra">
+    <div class="card">
+      <h2>আর একটু — কয়েকটি তথ্য</h2>
+      <p class="mut small">MCQ জমা হয়ে গেছে। এই প্রশ্নগুলোর জন্য কোনো টাইমার নেই।</p>
+      <div id="eList"></div>
+      <div class="err" id="eErr"></div>
+      <button class="btn pri full" id="eBtn" type="button" style="margin-top:12px">জমা দিন</button>
+    </div>
+  </section>
+
+  <!-- ═══ exam: done ═══ -->
+  <section class="screen" id="s-done">
+    <div class="card center" id="doneCard"></div>
+  </section>
+
+  <!-- ═══ review / answer key ═══ -->
+  <section class="screen" id="s-review">
+    <div class="card noprint">
+      <h1 id="rvName">উত্তরপত্র</h1>
+      <div id="rvSum"></div>
+      <div class="tabs" id="rvTabs" style="margin-top:10px"><button type="button" data-f="all" class="on">সব</button><button type="button" data-f="wrong">ভুল</button><button type="button" data-f="skip">বাদ</button></div>
+      <div class="acts"><button class="btn ghost sm" id="rvPrint" type="button">🖨️ প্রিন্ট / PDF</button><a class="btn ghost sm" id="rvMerit" href="#">🏆 মেধাতালিকা</a></div>
+    </div>
+    <div id="rvList" class="rv"></div>
+  </section>
+
+  <!-- ═══ merit list ═══ -->
+  <section class="screen" id="s-merit">
+    <div class="card">
+      <h1 id="mName">মেধাতালিকা</h1>
+      <p class="mut small" id="mSub"></p>
+      <input class="inp noprint" id="mSearch" placeholder="নাম বা জেলা দিয়ে খুঁজুন">
+      <div class="tblw" style="margin-top:10px"><table class="tbl" id="mTbl"></table></div>
+    </div>
+  </section>
+
+  <!-- ═══ public result search ═══ -->
+  <section class="screen" id="s-portal">
+    <div class="card">
+      <h1>রেজাল্ট খুঁজুন</h1>
+      <label class="f" for="pExam">পরীক্ষা</label><select class="inp" id="pExam"></select>
+      <label class="f" for="pPhone">মোবাইল নম্বর</label><input class="inp" id="pPhone" inputmode="tel" placeholder="01XXXXXXXXX">
+      <div class="err" id="pErr"></div>
+      <button class="btn pri full" id="pBtn" type="button" style="margin-top:12px">খুঁজুন</button>
+    </div>
+    <div id="pOut"></div>
+  </section>
+
+  <!-- ═══ admin ═══ -->
+  <section class="screen" id="s-alogin">
+    <div class="card">
+      <h1>অ্যাডমিন লগইন</h1>
+      <label class="f" for="aEmail">ইমেইল</label><input class="inp" id="aEmail" type="email" autocomplete="username">
+      <label class="f" for="aPass">পাসওয়ার্ড</label><input class="inp" id="aPass" type="password" autocomplete="current-password">
+      <div class="err" id="aErr"></div>
+      <button class="btn pri full" id="aBtn" type="button" style="margin-top:14px">লগইন</button>
+    </div>
+  </section>
+  <section class="screen" id="s-admin"></section>
+</main>
+
+<div class="modal" id="modal"><div class="box" id="modalBox"></div></div>
+<div class="toast" id="toast"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="/js/config.js"></script>
+<script src="/js/fb.js"></script>
+<script src="/js/core.js"></script>
+<script src="/js/scenes.js"></script>
+<script src="/js/student.js"></script>
+<script src="/js/exam.js"></script>
+<script src="/js/print.js"></script>
+<script src="/js/admin.js"></script>
+<script src="/js/main.js"></script>
+</body>
+</html>
