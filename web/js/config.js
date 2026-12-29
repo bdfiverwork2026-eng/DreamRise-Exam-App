@@ -1,15 +1,12 @@
-/* DreamRise Exam App — settings.
-   Paste the values from Firebase console → Project settings → Your apps → Web app (</>).
-   These values are public by design (security comes from firestore.rules).
-   hubUrl = the Hub web app link (…/exec). Keep each value on ONE line. */
+/* DreamRise Exam App — settings. */
 window.DR_CONFIG = {
   firebase: {
-    apiKey: "PASTE_API_KEY",
+    apiKey: "AIzaSyDjiJgvHTXUQmcof58Lid1sa284aAc7KUk",
     authDomain: "dreamrise-exam.firebaseapp.com",
     projectId: "dreamrise-exam",
-    appId: "PASTE_APP_ID"
+    appId: "1:934472316203:web:53d83c18eb101c7491416e"
   },
-  hubUrl: "",
+  hubUrl: "https://script.google.com/macros/s/AKfycbw40QtAVKkMpAgjLoks6HJpPudyyeDWFnm7AgwhEbfmCRdsEHhh_cXFwa70Qu5H4dIJmQ/exec",
   brand: "DreamRise",
   studentDomain: "student.dreamrise.app"
 };
