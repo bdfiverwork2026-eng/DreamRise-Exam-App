@@ -16,6 +16,10 @@ service cloud.firestore {
       return signedIn() && !isAnon() && exists(/databases/$(db)/documents/students/$(request.auth.uid))
         && studentDoc().data.status == 'active';
     }
+    function isMember() {
+      return signedIn() && !isAnon() && exists(/databases/$(db)/documents/students/$(request.auth.uid))
+        && studentDoc().data.status != 'blocked';
+    }
     // students sign in as <phone11>@student.dreamrise.app
     function myPhone() { return request.auth.token.email.split('@')[0]; }
     function exam(id) { return get(/databases/$(db)/documents/exams/$(id)).data; }
@@ -24,13 +28,15 @@ service cloud.firestore {
     function mayEnter(e) {
       return live(e) && (
         (e.visibility == 'batch' && inBatch(e)) ||
-        (e.visibility != 'batch' && (isStudent() || isAnon()))
+        (e.visibility != 'batch' && (isMember() || isAnon()))
       );
     }
     function started(e) { return request.time >= e.start; }
     function ended(e) { return request.time > e.end; }
     function keyOpen(e) { return e.keyPub == '1' || (e.keyPub != '0' && e.keyMode == 'auto' && ended(e)); }
     function rankOpen(e) { return e.rankMode != 'never' && (e.rankPub == '1' || (e.rankPub != '0' && e.rankMode == 'auto' && ended(e))); }
+    // an approved student also owns what was sat with the same phone number without logging in
+    function ownPhone(p) { return isStudent() && p == myPhone(); }
     function onlyKeys(list) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(list); }
 
     // ───────── settings / admins ─────────
@@ -57,6 +63,10 @@ service cloud.firestore {
         && request.resource.data.district is string && request.resource.data.district.size() <= 40;
       allow update, delete: if isAdmin();
     }
+    match /guests/{phone} {
+      allow read, delete: if isAdmin();
+      allow write: if false;
+    }
     match /batches/{id} {
       allow read: if signedIn();
       allow write: if isAdmin();
@@ -77,7 +87,11 @@ service cloud.firestore {
     }
     // questions: only after the start, only for those who may sit the exam
     match /examQ/{id} {
-      allow read: if isAdmin() || (mayEnter(exam(id)) && started(exam(id)));
+      // (someone who sat the exam can still open their answer sheet after the exam is switched off)
+      allow read: if isAdmin() || (mayEnter(exam(id)) && started(exam(id)))
+        || (signedIn() && exam(id).status == 'published' && keyOpen(exam(id))
+            && (exists(/databases/$(db)/documents/attempts/$(id + '_' + request.auth.uid))
+                || (isStudent() && exists(/databases/$(db)/documents/taken/$(id + '_' + myPhone())))));
       allow write: if isAdmin();
     }
     // correct answers + explanations: only when the answer key is open
@@ -90,12 +104,17 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
+    // written / viva / bonus marks, entered by admins, added to the result by the Hub
+    match /marks/{id} {
+      allow read, write: if isAdmin();
+    }
+
     // ───────── attempts ─────────
     // id = <examId>_<uid>; one attempt per account per exam
     match /attempts/{aid} {
       // get by id works even before the attempt exists; list only for own rows
-      allow get: if signedIn() && (aid.split('_')[1] == request.auth.uid || isAdmin());
-      allow list: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow get: if signedIn() && (aid.split('_')[1] == request.auth.uid || isAdmin() || ownPhone(resource.data.phone));
+      allow list: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin() || ownPhone(resource.data.phone));
 
       allow create: if signedIn()
         && aid == request.resource.data.examId + '_' + request.auth.uid
@@ -139,10 +158,28 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
+    // <examId>_<phone11> → who sat this exam first with this number; later tries are not saved
+    match /taken/{tid} {
+      allow get: if signedIn();
+      allow list: if isAdmin();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['examId', 'phone', 'uid', 'at'])
+        && request.resource.data.uid == request.auth.uid
+        && tid == request.resource.data.examId + '_' + request.resource.data.phone
+        && getAfter(/databases/$(db)/documents/attempts/$(request.resource.data.examId + '_' + request.auth.uid)).data.phone == request.resource.data.phone;
+      allow update, delete: if false;       // the Hub releases a number when an admin cancels a submission
+    }
+    // practice mode: questions a student has already learned
+    match /learned/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if signedIn() && !isAnon() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['ok', 'at']) && request.resource.data.ok is map;
+    }
+
     // ───────── results (written by the Hub) ─────────
     match /results/{aid} {
-      allow get: if signedIn() && (aid.split('_')[1] == request.auth.uid || isAdmin());
-      allow list: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow get: if signedIn() && (aid.split('_')[1] == request.auth.uid || isAdmin() || ownPhone(resource.data.phone));
+      allow list: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin() || ownPhone(resource.data.phone));
       allow write: if false;
     }
     // merit list and public result search — written by the Hub at any time,

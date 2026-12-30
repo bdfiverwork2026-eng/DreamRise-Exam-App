@@ -1,5 +1,5 @@
 /**
- * DreamRise Exam App — Hub (Google Apps Script)  v1.0
+ * DreamRise Exam App — Hub (Google Apps Script)  v1.3
  * ------------------------------------------------------------------
  * The one trusted server of the app. It runs as the owner and talks to
  * Firestore and Firebase Auth with a service account, so it can do what
@@ -9,7 +9,7 @@
  * Secrets (service account key) live in Script Properties, never in code.
  * Setup: menu 🎓 DreamRise App Hub → ⚙️ প্রথম সেটআপ.
  */
-const HUB_VERSION = '1.0';
+const HUB_VERSION = '1.3';
 const PASS_PREFIX = 'drpin-';
 const STUDENT_DOMAIN = 'student.dreamrise.app';
 
@@ -83,8 +83,9 @@ function _route(action, d, idToken) {
     case 'ping': { const c = _cfg(); return { ok: !!c.SA_KEY, version: HUB_VERSION, project: c.PROJECT_ID || '', lastJob: Number(c.LAST_JOB || 0), message: c.SA_KEY ? '' : 'প্রথম সেটআপ বাকি' }; }
     case 'pinStatus': return _pinStatus(d);
     case 'setPin': return _setPin(d);
+    case 'gradeOnce': return _gradeOnce(_who(idToken), d);
     case 'grade': {
-      _who(idToken);
+      if (d.force) _admin(idToken); else _who(idToken);
       return _withLock(() => {
         const ex = _fsGet('exams/' + d.examId); if (!ex) return { ok: false, message: 'পরীক্ষা নেই' };
         _closeExpired(ex); const n = _gradeExam(ex._id);
@@ -96,9 +97,11 @@ function _route(action, d, idToken) {
   const admin = _admin(idToken);
   switch (action) {
     case 'rank': _withLock(() => _maybeRank(d.examId, true)); return { ok: true };
+    case 'dropAttempt': return _withLock(() => _dropAttempt(d.examId, d.uid));
     case 'regrade': return _withLock(() => _regrade(d.examId));
     case 'importStudents': return _import(d.rows || []);
     case 'resetPin': return _resetPin(d.uid);
+    case 'setupExam': return _setupExam(d.examId);
     case 'createForm': return _createForm(d.examId);
     case 'addAdmin': return _addAdmin(d);
   }
@@ -196,13 +199,17 @@ function _dec(v) {
 function _decFields(f) { const o = {}; Object.keys(f || {}).forEach(k => { o[k] = _dec(f[k]); }); return o; }
 function _doc(d) { const o = _decFields(d.fields); o._id = d.name.split('/').pop(); return o; }
 function _fsGet(path) { const d = _api(_base() + '/' + path, null, 'get'); return d ? _doc(d) : null; }
-function _fsQuery(coll, filters, order, limit) {
+function _fsQuery(coll, filters, order, limit, afterId) {
   const OPS = { '==': 'EQUAL', '<': 'LESS_THAN', '<=': 'LESS_THAN_OR_EQUAL', '>': 'GREATER_THAN', '>=': 'GREATER_THAN_OR_EQUAL', 'in': 'IN', 'array-contains': 'ARRAY_CONTAINS' };
   const q = { from: [{ collectionId: coll }] };
   const fs = (filters || []).map(f => ({ fieldFilter: { field: { fieldPath: f[0] }, op: OPS[f[1]], value: _enc(f[2]) } }));
   if (fs.length === 1) q.where = fs[0];
   if (fs.length > 1) q.where = { compositeFilter: { op: 'AND', filters: fs } };
   if (order) q.orderBy = [{ field: { fieldPath: order[0] }, direction: order[1] === 'desc' ? 'DESCENDING' : 'ASCENDING' }];
+  if (afterId !== undefined) {      // paging by document id
+    q.orderBy = [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }];
+    if (afterId) q.startAt = { before: false, values: [{ referenceValue: 'projects/' + _cfg().PROJECT_ID + '/databases/(default)/documents/' + coll + '/' + afterId }] };
+  }
   if (limit) q.limit = limit;
   const res = _api(_base() + ':runQuery', { structuredQuery: q }) || [];
   return res.filter(r => r.document).map(r => _doc(r.document));
@@ -249,19 +256,20 @@ function _pinStatus(d) {
   const s = _fsQuery('students', [['phone', '==', phone]], null, 1)[0];
   return { ok: true, exists: !!s, pinSet: s ? s.pinSet !== false : false };
 }
-function _normName(s) { return String(s || '').toLowerCase().replace(/[\s.,'"\-()]+/g, ''); }
+function _normName(s) { return String(s || '').normalize('NFC').toLowerCase().replace(/[\u200B-\u200D\uFEFF\s.,'"\-()ঃ:।]+/g, ''); }
 function _nameOk(typed, real) {
   const a = _normName(typed), b = _normName(real);
   if (!a || !b) return false;
   if (a === b) return true;
   if (a.length >= 3 && b.indexOf(a) >= 0) return true;
-  const fa = String(typed).trim().split(/\s+/)[0].toLowerCase(), fb = String(real).trim().split(/\s+/)[0].toLowerCase();
+  const fa = _normName(String(typed).trim().split(/\s+/)[0]), fb = _normName(String(real).trim().split(/\s+/)[0]);
   return fa.length >= 3 && fa === fb;
 }
 function _setPin(d) {
   const phone = _cleanPhone(d.phone), pin = String(d.pin || '').replace(/[০-৯]/g, x => '০১২৩৪৫৬৭৮৯'.indexOf(x));
   if (!phone) return { ok: false, message: 'মোবাইল নম্বর ঠিক নেই।' };
-  if (!/^[0-9]{4,6}$/.test(pin)) return { ok: false, message: 'PIN ৪–৬ সংখ্যার হবে।' };
+  if (!/^[0-9]{6}$/.test(pin)) return { ok: false, message: 'PIN ৬ সংখ্যার হবে।' };
+  if (/^(\d)\1{5}$/.test(pin) || '0123456789'.indexOf(pin) >= 0 || '9876543210'.indexOf(pin) >= 0) return { ok: false, message: 'এই PIN সহজে অনুমান করা যায় — অন্য PIN দিন।' };
   if (_tooMany('sp_' + phone, 6)) return { ok: false, message: 'অনেকবার ভুল হয়েছে — ১০ মিনিট পরে আবার চেষ্টা করুন।' };
   const s = _fsQuery('students', [['phone', '==', phone]], null, 1)[0];
   if (!s) return { ok: false, message: 'এই নম্বরে কোনো ছাত্র নেই।' };
@@ -285,7 +293,7 @@ function _import(rows) {
   const byName = {}; batches.forEach(b => { byName[String(b.name).trim()] = b._id; });
   const writes = [], bad = [], clean = [];
   rows.forEach((r, i) => {
-    const phone = _cleanPhone(r.phone), name = String(r.name || '').trim();
+    const phone = _cleanPhone(r.phone), name = String(r.name || '').normalize('NFC').trim();
     if (!phone || name.length < 2) { bad.push(i + 1); return; }
     let ids = (r.batchIds || []).slice();
     const bn = String(r.batch || '').trim();
@@ -346,8 +354,13 @@ function _examPack(examId) {
   const ex = _fsGet('exams/' + examId); if (!ex) return null;
   const q = (_fsGet('examQ/' + examId) || {}).q || [];
   const key = _fsGet('examKey/' + examId) || { k: [] };
-  return { ex: ex, q: q, key: key };
+  const marks = ex.partsOn && (ex.parts || []).length ? ((_fsGet('marks/' + examId) || {}).m || {}) : {};
+  return { ex: ex, q: q, key: key, marks: marks };
 }
+// written / viva / bonus marks: exams.parts = [{t, full, pass}], marks/<exam>.m[uid] = {p1: 12, p2: 5}
+// they count only when the admin has switched them on (partsOn), and never for practice attempts
+function _partsOf(ex) { return ex.partsOn ? (ex.parts || []) : []; }
+function _partsFull(ex) { return _partsOf(ex).reduce((t, p) => t + Number(p.full || 0), 0); }
 function _grade(pack, a) {
   const ex = pack.ex, pos = Number(ex.posMark || 1), neg = Number(ex.negMark || 0), ans = a.answers || {};
   const secTitle = {}; (ex.sections || []).forEach(s => { secTitle[s.n] = s.title; });
@@ -359,13 +372,24 @@ function _grade(pack, a) {
     else if (Number(v) === Number(k)) { correct++; secs[s].correct++; secs[s].score += pos; }
     else { wrong++; secs[s].wrong++; secs[s].score -= neg; }
   });
-  const score = Math.round((correct * pos - wrong * neg) * 100) / 100, full = pack.q.length * pos;
+  const mcq = Math.round((correct * pos - wrong * neg) * 100) / 100, mcqFull = pack.q.length * pos;
+  const mine = (pack.marks || {})[a.uid] || {};
+  const parts = (a.practice ? [] : _partsOf(ex)).map((p, i) => {
+    const v = mine['p' + (i + 1)], got = v === undefined || v === null || v === '' ? null : Number(v);
+    return { t: p.t, full: Number(p.full || 0), score: got, pass: Number(p.pass || 0) ? Number(got || 0) >= Number(p.pass) : null };
+  });
+  const score = Math.round((mcq + parts.reduce((t, p) => t + Number(p.score || 0), 0)) * 100) / 100;
+  const full = mcqFull + parts.reduce((t, p) => t + p.full, 0);
   const passPct = Number(ex.passPct || 0);
   const dur = a.startedAt && a.submittedAt && a.source !== 'form' ? Math.round((a.submittedAt - a.startedAt) / 6000) / 10 : null;
+  const need = {}; (ex.sections || []).forEach(s => { need[s.n] = Number(s.pass || 0); });
+  Object.keys(secs).forEach(k => { secs[k].pass = need[k] ? secs[k].score >= need[k] : null; });
+  const marks = Object.keys(secs).map(k => secs[k].pass).concat(parts.map(p => p.pass)).filter(v => v !== null);
+  const passed = passPct || marks.length ? (!passPct || (full > 0 && score / full * 100 >= passPct)) && marks.every(Boolean) : null;
   return {
     examId: a.examId, uid: a.uid, name: a.name || '', district: a.district || '', phone: a.phone || '',
-    score: score, correct: correct, wrong: wrong, blank: blank, total: pack.q.length, fullMarks: full,
-    pct: full ? Math.round(score / full * 1000) / 10 : 0, passPct: passPct, pass: passPct ? (full ? score / full * 100 >= passPct : false) : null,
+    score: score, correct: correct, wrong: wrong, blank: blank, total: pack.q.length, fullMarks: full, mcq: mcq, mcqFull: mcqFull, parts: parts,
+    pct: full ? Math.round(score / full * 1000) / 10 : 0, passPct: passPct, pass: passed,
     secs: Object.keys(secs).sort((x, y) => x - y).map(k => { const s = secs[k]; s.score = Math.round(s.score * 100) / 100; return s; }),
     practice: !!a.practice, guest: !!a.guest, source: a.source || 'web',
     startedAt: a.startedAt ? new Date(a.startedAt) : null, submittedAt: a.submittedAt ? new Date(a.submittedAt) : null,
@@ -376,20 +400,58 @@ function _grade(pack, a) {
 function _gradeExam(examId, all) {
   const filters = all ? [['examId', '==', examId], ['status', '==', 'submitted']] : [['status', '==', 'submitted'], ['graded', '==', false]];
   if (!all && examId) filters.push(['examId', '==', examId]);
-  const list = _fsQuery('attempts', filters, null, 500);
-  if (!list.length) return 0;
-  const packs = {}, writes = [], touched = {};
+  // 300 at a time, so exams with more than 500 submissions are graded completely
+  const packs = {}, touched = {}; let after = '', total = 0;
+  for (;;) {
+    const list = _fsQuery('attempts', filters, null, 300, after);
+    if (list.length) { _gradeChunk(list, packs, touched); total += list.length; after = list[list.length - 1]._id; }
+    if (list.length < 300) break;
+  }
+  if (total) _fsCommit(Object.keys(touched).map(id => ({ set: 'exams/' + id, merge: true, data: { gradedAt: new Date() } })));
+  return total;
+}
+function _gradeChunk(list, packs, touched) {
+  const writes = [];
   list.forEach(a => {
     if (!(a.examId in packs)) packs[a.examId] = _examPack(a.examId);
     const p = packs[a.examId]; if (!p) return;
     const aid = a.examId + '_' + a.uid;
-    writes.push({ set: 'results/' + aid, data: _grade(p, a) });
+    const g = _grade(p, a), ph = a.guest ? _cleanPhone(a.phone) : '';
+    writes.push({ set: 'results/' + aid, data: g });
+    if (ph) writes.push({ set: 'guests/' + ph, merge: true, data: { phone: ph, name: g.name, district: g.district, lastExam: p.ex.name || '', lastScore: g.score, lastAt: g.submittedAt || new Date() } });
     writes.push({ set: 'attempts/' + aid, data: { graded: true }, merge: true });
     touched[a.examId] = 1;
   });
-  Object.keys(touched).forEach(id => writes.push({ set: 'exams/' + id, merge: true, data: { gradedAt: new Date() } }));
   _fsCommit(writes);
-  return list.length;
+}
+// marks for a repeat try with the same number: calculated and returned, never stored
+function _gradeOnce(uid, d) {
+  const examId = String(d.examId || ''), phone = _cleanPhone(d.phone);
+  if (!/^[\w-]+$/.test(examId)) return { ok: false, message: 'পরীক্ষা নেই' };
+  const ex = _fsGet('exams/' + examId);
+  if (!ex || ex.status !== 'published' || !ex.on || Date.now() < ex.start) return { ok: false, message: 'পরীক্ষাটা এখন চালু নেই।' };
+  const own = _fsGet('attempts/' + examId + '_' + uid);
+  if (!(own && own.status === 'submitted') && !(phone && _fsGet('taken/' + examId + '_' + phone))) return { ok: false, message: 'এই নম্বরে আগে পরীক্ষা দেওয়া হয়নি।' };
+  // while the exam is live, unlimited tries would let someone work out the answer key
+  const c = CacheService.getScriptCache(), k = 'go_' + examId + '_' + uid, n = Number(c.get(k) || 0) + 1, max = Date.now() <= ex.end ? 3 : 30;
+  if (n > max) return { ok: false, message: 'অনেকবার দেওয়া হয়েছে। পরীক্ষা শেষ হলে আবার দিও।' };
+  c.put(k, String(n), 21600);
+  const g = _grade(_examPack(examId), { examId: examId, uid: uid, answers: d.answers || {}, practice: true });
+  return { ok: true, result: { score: g.score, correct: g.correct, wrong: g.wrong, blank: g.blank, fullMarks: g.fullMarks, pass: g.pass, secs: g.secs } };
+}
+// admin cancels one submission (someone else used the number): the number is free again
+function _dropAttempt(examId, uid) {
+  if (!examId || !uid) return { ok: false, message: 'তথ্য কম আছে।' };
+  const id = examId + '_' + uid, a = _fsGet('attempts/' + id) || _fsGet('results/' + id);
+  if (!a) return { ok: false, message: 'জমা পাওয়া যায়নি।' };
+  const w = [{ del: 'attempts/' + id }, { del: 'results/' + id }];
+  if (a.phone) {
+    w.push({ del: 'portal/' + examId + '_' + a.phone });
+    const t = _fsGet('taken/' + examId + '_' + a.phone); if (t && t.uid === uid) w.push({ del: 'taken/' + examId + '_' + a.phone });
+  }
+  _fsCommit(w);
+  _maybeRank(examId, true);
+  return { ok: true };
 }
 // close attempts whose time is over (student left the page, phone died …)
 function _closeExpired(exam) {
@@ -438,8 +500,14 @@ function _maybeRank(examOrId, force) {
   const examId = ex._id;
   if (!force) {
     if (!ex.gradedAt || (ex.rankAt && ex.rankAt >= ex.gradedAt)) return;     // nothing new
-    if (!_rankDue(ex)) return;
     if (Date.now() < ex.end && ex.rankAt && Date.now() - ex.rankAt < 10 * 60000) return;   // live ranking: every 10 min at most
+    if (!_rankDue(ex)) {     // ranking not due yet: still keep the admin's counts fresh (guests included)
+      const at = (ex.stats || {}).at || 0;
+      if (at >= ex.gradedAt || Date.now() - at < 5 * 60000) return;
+      const all = _fsQuery('results', [['examId', '==', examId]]), L = _rankList(all);
+      _fsCommit([{ set: 'exams/' + examId, merge: true, data: { stats: { attempts: all.length, ranked: L.length, avg: L.length ? Math.round(L.reduce((t, r) => t + r.score, 0) / L.length * 100) / 100 : 0, at: new Date() } } }]);
+      return;
+    }
   }
   const res = _fsQuery('results', [['examId', '==', examId]]);
   const list = _rankList(res), N = list.length, writes = [];
@@ -449,7 +517,7 @@ function _maybeRank(examOrId, force) {
     const lower = list.filter(z => z.score < r.score).length;
     rankOf[r.phone || r.uid] = { rank: i + 1, outOf: N, percentile: N ? Math.round(lower / N * 1000) / 10 : 0 };
   });
-  writes.push({ set: 'ranks/' + examId, data: { examId: examId, fullMarks: Number(ex.fullMarks || 0), at: new Date(),
+  writes.push({ set: 'ranks/' + examId, data: { examId: examId, fullMarks: Number(ex.fullMarks || 0) + _partsFull(ex), at: new Date(),
     list: list.map((r, i) => ({ r: i + 1, n: r.name, d: r.district, s: r.score, p: String(r.phone || '').slice(-3) })) } });
   const seen = {};
   res.forEach(r => {
@@ -459,7 +527,7 @@ function _maybeRank(examOrId, force) {
     seen[r.phone] = 1;
     writes.push({ set: 'portal/' + examId + '_' + r.phone, data: {
       examId: examId, name: mine.name, district: mine.district, phone: mine.phone, score: mine.score, correct: mine.correct, wrong: mine.wrong, blank: mine.blank,
-      fullMarks: mine.fullMarks, secs: mine.secs || [], pass: mine.pass, passPct: mine.passPct || 0, practice: !best,
+      fullMarks: mine.fullMarks, mcq: mine.mcq == null ? null : mine.mcq, mcqFull: mine.mcqFull || 0, parts: mine.parts || [], secs: mine.secs || [], pass: mine.pass, passPct: mine.passPct || 0, practice: !best,
       rank: best ? best.rank : null, outOf: best ? N : null, percentile: best ? best.percentile : null } });
   });
   writes.push({ set: 'exams/' + examId, merge: true, data: { rankAt: new Date(), stats: { attempts: res.length, ranked: N, avg: Math.round(avg * 100) / 100, at: new Date() } } });
@@ -468,6 +536,10 @@ function _maybeRank(examOrId, force) {
 }
 function _regrade(examId) {
   const n = _gradeExam(examId, true);
+  // exams sat before v1.3: remember which submission was the first for each number
+  const have = {}; _fsQuery('taken', [['examId', '==', examId]]).forEach(t => { have[t.phone] = 1; });
+  _fsCommit(_rankList(_fsQuery('results', [['examId', '==', examId]])).filter(r => r.phone && !have[r.phone])
+    .map(r => ({ set: 'taken/' + examId + '_' + r.phone, data: { examId: examId, phone: r.phone, uid: r.uid, at: new Date() } })));
   _maybeRank(examId, true);
   return { ok: true, message: n + ' জনের নম্বর আবার হিসাব হয়েছে।' };
 }
@@ -478,12 +550,14 @@ function _backup(ex, ranked, all) {
     const name = String(ex.name || ex._id).replace(/[\[\]*?:\/\\]/g, ' ').slice(0, 90);
     const sh = ss.getSheetByName(name) || ss.insertSheet(name);
     const secNames = (ex.sections || []).length > 1 ? ex.sections.map(s => s.title || ('অংশ ' + s.n)) : [];
-    const head = ['মেধাক্রম', 'নাম', 'জেলা', 'মোবাইল', 'নম্বর', 'সঠিক', 'ভুল', 'বাদ', 'সময় (মি.)', 'উৎস'].concat(secNames).concat(['ধরন']);
+    const parts = _partsOf(ex);
+    const head = ['মেধাক্রম', 'নাম', 'জেলা', 'মোবাইল', 'নম্বর', 'সঠিক', 'ভুল', 'বাদ', 'সময় (মি.)', 'উৎস'].concat(secNames).concat(parts.length ? ['MCQ'].concat(parts.map(p => p.t)) : []).concat(['ধরন']);
     const rows = [];
     const rankedIds = {}; ranked.forEach((r, i) => { rankedIds[r.uid] = i + 1; });
     all.slice().sort((a, b) => (rankedIds[a.uid] || 1e9) - (rankedIds[b.uid] || 1e9) || b.score - a.score).forEach(r => {
       rows.push([rankedIds[r.uid] || '', r.name, r.district, "'" + r.phone, r.score, r.correct, r.wrong, r.blank, r.durMin == null ? '' : r.durMin, r.source]
         .concat(secNames.map((_, i) => (r.secs && r.secs[i]) ? r.secs[i].score : ''))
+        .concat(parts.length ? [r.mcq == null ? r.score : r.mcq].concat(parts.map((_, i) => r.parts && r.parts[i] && r.parts[i].score != null ? r.parts[i].score : '')) : [])
         .concat([r.practice ? 'অনুশীলন' : rankedIds[r.uid] ? 'মেধাতালিকায়' : 'দ্বিতীয়বার']));
     });
     sh.clear();
@@ -502,7 +576,7 @@ function hubJob() {
     const recent = _recentExams();
     if (!recent.length) { p.setProperty('LAST_JOB', String(Date.now())); return; }
     recent.forEach(ex => _closeExpired(ex));
-    if (recent.some(ex => ex.hasForm)) _importForms(recent);
+    if (recent.some(ex => ex.hasForm)) { _openForms(recent); _importForms(recent); }
     _gradeExam('');
     _recentExams().forEach(ex => _maybeRank(ex, false));   // fresh copies (gradedAt may have changed)
     p.setProperty('LAST_JOB', String(Date.now()));
@@ -521,8 +595,9 @@ function _createForm(examId) {
     if (form.getResponses().length) return { ok: false, message: 'ফর্মে জমা এসে গেছে — এখন প্রশ্ন বদলালে আগের জমাগুলো মেলানো যাবে না।' };
     form.getItems().forEach(it => form.deleteItem(it));
   } else form = FormApp.create(pack.ex.name);
-  const ex = pack.ex, pos = Number(ex.posMark || 1);
-  form.setTitle(ex.name).setDescription(ex.desc || '').setIsQuiz(true).setCollectEmail(false).setProgressBar(true)
+  const ex = pack.ex;
+  // not a Google "quiz": the Hub grades, so the form never holds or shows the correct answers
+  form.setTitle(ex.name).setDescription(ex.desc || '').setIsQuiz(false).setCollectEmail(false).setProgressBar(true)
     .setConfirmationMessage('জমা হয়েছে। মেধাতালিকা প্রকাশ হলে DreamRise সাইটে ফোন নম্বর দিয়ে রেজাল্ট দেখতে পারবে।');
   try { form.setShowLinkToRespondAgain(false); } catch (e) {}
   const nameIt = form.addTextItem().setTitle('নাম').setRequired(true);
@@ -542,9 +617,7 @@ function _createForm(examId) {
       } catch (e) { console.warn('image', e); }
     }
     const it = form.addMultipleChoiceItem();
-    const k = pack.key.k[i];
-    it.setTitle((i + 1) + '. ' + (q.t || ('প্রশ্ন ' + (i + 1)))).setPoints(Math.max(0, Math.round(pos)))
-      .setChoices(q.o.map((o, j) => it.createChoice(o || ('অপশন ' + (j + 1)), j === Number(k))));
+    it.setTitle((i + 1) + '. ' + (q.t || ('প্রশ্ন ' + (i + 1)))).setChoices(q.o.map((o, j) => it.createChoice(o || ('অপশন ' + (j + 1)))));
     qIds.push({ item: it.getId(), id: q.id, opts: q.o });
   });
   const exIds = (ex.extras || []).map(x => {
@@ -557,11 +630,63 @@ function _createForm(examId) {
     it.setTitle(x.t).setRequired(!!x.req);
     return { item: it.getId(), id: x.id };
   });
+  _gateForm(form, ex);
   const out = { formId: form.getId(), formUrl: form.getPublishedUrl(), editUrl: form.getEditUrl(),
     map: { name: nameIt.getId(), district: distIt.getId(), phone: phoneIt.getId(), q: qIds, extras: exIds }, builtAt: new Date() };
-  _fsCommit([{ set: 'examPriv/' + examId, data: out }, { set: 'exams/' + examId, merge: true, data: { hasForm: true } }]);
+  _fsCommit([{ set: 'examPriv/' + examId, data: out, merge: true }, { set: 'exams/' + examId, merge: true, data: { hasForm: true, formOpen: ex.start <= Date.now() } }]);
   return { ok: true, formUrl: out.formUrl };
 }
+// the form stays closed until the exam starts; a one-time trigger opens it (hubJob is the fallback)
+function _gateForm(form, ex) {
+  try { if (form.setPublished) form.setPublished(true); } catch (e) { console.warn('publish', e); }
+  if (ex.start <= Date.now()) { form.setAcceptingResponses(true); return; }
+  form.setAcceptingResponses(false);
+  try { form.setCustomClosedFormMessage('পরীক্ষা এখনো শুরু হয়নি। শুরু হবে: ' + Utilities.formatDate(new Date(ex.start), 'Asia/Dhaka', 'dd/MM/yyyy hh:mm a')); } catch (e) {}
+  try {
+    if (ScriptApp.getProjectTriggers().length < 18) ScriptApp.newTrigger('hubFormOpen').timeBased().at(new Date(ex.start + 5000)).create();
+  } catch (e) { console.warn('trigger', e); }
+}
+function hubFormOpen(e) {
+  if (e && e.triggerUid) ScriptApp.getProjectTriggers().filter(t => t.getUniqueId() === e.triggerUid).forEach(t => ScriptApp.deleteTrigger(t));
+  _openForms(_recentExams());
+}
+function _openForms(list) {
+  list.filter(ex => ex.hasForm && ex.formOpen === false && ex.start <= Date.now()).forEach(ex => {
+    try {
+      const priv = _fsGet('examPriv/' + ex._id); if (!priv || !priv.formId) return;
+      FormApp.openById(priv.formId).setAcceptingResponses(true);
+      _fsCommit([{ set: 'exams/' + ex._id, merge: true, data: { formOpen: true } }]);
+    } catch (e) { console.error('open form', ex._id, e); }
+  });
+}
+// question sheet + question bank + Google Form for one exam
+function _setupExam(examId) {
+  const pack = _examPack(examId);
+  if (!pack) return { ok: false, message: 'পরীক্ষা পাওয়া যায়নি।' };
+  const priv = _fsGet('examPriv/' + examId) || {}, title = {};
+  (pack.ex.sections || []).forEach(s => { title[s.n] = s.title; });
+  const rows = pack.q.map((q, i) => [i + 1, q.t || '', q.o[0] || '', q.o[1] || '', q.o[2] || '', q.o[3] || '', ['A', 'B', 'C', 'D'][pack.key.k[i]] || '', (pack.key.x || [])[i] || '', title[q.s] || '', q.s || 1, '', q.img || '']);
+  const ss = priv.sheetId ? SpreadsheetApp.openById(priv.sheetId) : SpreadsheetApp.create('DreamRise — ' + pack.ex.name);
+  const sh = ss.getSheetByName('Answer Setup') || ss.insertSheet('Answer Setup', 0);
+  const head = ['Q.No', 'Question', 'Option A', 'Option B', 'Option C', 'Option D', 'Correct', 'Explanation', 'Subject', 'Section', '', 'Image'];
+  sh.clear(); sh.getRange(1, 1, rows.length + 1, head.length).setNumberFormat('@').setValues([head].concat(rows)); sh.setFrozenRows(1);
+  _fsCommit([{ set: 'examPriv/' + examId, merge: true, data: { sheetId: ss.getId(), sheetUrl: ss.getUrl() } }]);
+  const hubSs = SpreadsheetApp.getActiveSpreadsheet(), bank = hubSs.getSheetByName('প্রশ্ন ব্যাংক') || hubSs.insertSheet('প্রশ্ন ব্যাংক');
+  const lock = LockService.getDocumentLock() || LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const bh = ['ExamId', 'পরীক্ষা', 'সাবজেক্ট', 'Q.No', 'Question', 'A', 'B', 'C', 'D', 'Correct', 'Explanation', 'Image'];
+    const old = bank.getLastRow() > 1 ? bank.getRange(2, 1, bank.getLastRow() - 1, bh.length).getValues().filter(r => r[0] !== examId) : [];
+    const all = [bh].concat(old, rows.map(r => [examId, pack.ex.name, r[8], r[0]].concat(r.slice(1, 8), [r[11]])));
+    bank.clear(); bank.getRange(1, 1, all.length, bh.length).setNumberFormat('@').setValues(all); bank.setFrozenRows(1);
+  } finally { lock.releaseLock(); }
+  const res = _createForm(examId), p2 = _fsGet('examPriv/' + examId) || {};
+  if (p2.formId && !p2.linked) {
+    FormApp.openById(p2.formId).setDestination(FormApp.DestinationType.SPREADSHEET, ss.getId());
+    _fsCommit([{ set: 'examPriv/' + examId, merge: true, data: { linked: true } }]);
+  }
+  return res.ok || p2.formId ? { ok: true, sheetUrl: ss.getUrl(), formUrl: p2.formUrl } : res;
+}
+
 // form responses → attempts (graded by the normal pipeline)
 function _importForms(recent) {
   (recent || _recentExams()).filter(ex => ex.hasForm).forEach(ex => {
@@ -572,7 +697,8 @@ function _importForms(recent) {
       const form = FormApp.openById(priv.formId);
       const resps = form.getResponses(new Date(since + 1));
       if (!resps.length) return;
-      const writes = []; let newest = since;
+      const writes = [], first = {}; let newest = since;
+      _fsQuery('taken', [['examId', '==', ex._id]]).forEach(t => { first[t.phone] = t.uid; });
       resps.forEach(r => {
         const t = r.getTimestamp().getTime(); newest = Math.max(newest, t);
         const by = {}; r.getItemResponses().forEach(ir => { by[ir.getItem().getId()] = ir.getResponse(); });
@@ -580,6 +706,9 @@ function _importForms(recent) {
         priv.map.q.forEach(q => { const v = by[q.item]; if (v !== undefined && v !== '') { const j = q.opts.indexOf(String(v)); if (j >= 0) answers[q.id] = j; } });
         const extras = {}; (priv.map.extras || []).forEach(x => { if (by[x.item] !== undefined) extras[x.id] = by[x.item]; });
         const uid = 'f' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, r.getId())).replace(/[^A-Za-z0-9]/g, '').slice(0, 20);
+        const ph = _cleanPhone(by[priv.map.phone]);
+        if (ph && first[ph] && first[ph] !== uid) return;            // same number again: only the first one is kept
+        if (ph && !first[ph]) { first[ph] = uid; writes.push({ set: 'taken/' + ex._id + '_' + ph, data: { examId: ex._id, phone: ph, uid: uid, at: new Date(t) } }); }
         writes.push({ set: 'attempts/' + ex._id + '_' + uid, data: {
           examId: ex._id, uid: uid, name: String(by[priv.map.name] || '').slice(0, 60), district: String(by[priv.map.district] || '').slice(0, 40),
           phone: _cleanPhone(by[priv.map.phone]) || String(by[priv.map.phone] || ''), startedAt: new Date(t), submittedAt: new Date(t),

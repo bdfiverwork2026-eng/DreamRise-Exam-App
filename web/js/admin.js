@@ -1,9 +1,10 @@
-/* Admin panel: exams (editor from Excel), results, analysis, students, batches, notices, reports, settings. */
+/* Admin panel: exams (editor from Excel), students, batches, notices, settings.
+   Results, marks and analysis: admin-results.js · reports: admin-report.js · question bank: admin-bank.js */
 (function () {
   'use strict';
   var DR = window.DR, $ = DR.$, esc = DR.esc, bn = DR.bn;
   var A = DR.Admin = {};
-  var D = null, tab = 'exams', ed = null;
+  var D = null, ST = null, tab = 'exams', ed = null;   // ST = student list, loaded only when a tab needs it
   var VIS = { open: 'সবার জন্য', listed: 'ব্যাচের ড্যাশবোর্ডে + লিংকে সবাই', batch: 'শুধু ব্যাচ (লগইন লাগবে)' };
   var DEF_RULES = [
     'একবার শুরু করলে টাইমার থামবে না; সময় শেষ হলে নিজে থেকেই জমা হয়ে যাবে।',
@@ -32,28 +33,41 @@
 
   function load(keep) {
     if (!keep) DR.loading('dash', 'তথ্য আনা হচ্ছে…');
-    return Promise.all([API.query('exams', []), API.query('students', []), API.query('batches', []), API.query('notices', [])]).then(function (r) {
-      D = { exams: r[0], students: r[1], batches: r[2].sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); }), notices: r[3] };
+    return Promise.all([API.query('exams', []), ST ? null : API.query('students', [['status', '==', 'pending']]), API.query('batches', []), API.query('notices', [])]).then(function (r) {
+      D = { exams: r[0], students: ST, pending: (r[1] || []).length, batches: r[2].sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); }), notices: r[3] };
       D.exams.sort(function (a, b) { return (b.start || 0) - (a.start || 0); });
       render();
     }).catch(function (e) { DR.fail('তথ্য আনা গেল না', DR.msg(e), function () { load(); }); });
   }
   A.reload = function () { return load(true); };
+  // the whole student list costs one Firestore read per student, so it is fetched once per visit and then kept
+  function needStudents(force) {
+    if (ST && !force) { D.students = ST; return Promise.resolve(ST); }
+    return API.query('students', []).then(function (l) { ST = D.students = l; return l; });
+  }
+  function patchStudent(uid, data) { (ST || []).forEach(function (s) { if (s._id === uid) Object.assign(s, data); }); }
+  // shared with the other admin files
+  A.x = { data: function () { return D; }, body: body, render: function () { render(); }, bname: bname, checks: checks, checked: checked, students: needStudents, load: load, tab: function () { return tab; },
+    newExam: function (q, sections) { tab = 'exams'; render(); editor(null); ed.q = q; ed.sections = sections; draw(); } };
   function bname(id) { var b = D.batches.filter(function (x) { return x._id === id; })[0]; return b ? b.name : id; }
   function checks(name, sel) {
     if (!D.batches.length) return '<p class="hint">এখনো কোনো ব্যাচ নেই — "ব্যাচ" ট্যাব থেকে বানান।</p>';
-    return D.batches.map(function (b) { return '<label class="cbx"><input type="checkbox" name="' + name + '" value="' + esc(b._id) + '"' + ((sel || []).indexOf(b._id) >= 0 ? ' checked' : '') + '> ' + esc(b.name) + (b.active === false ? ' (বন্ধ)' : '') + '</label>'; }).join('');
+    return '<div class="bgrid">' + D.batches.map(function (b) { return '<label class="cbx"><input type="checkbox" name="' + name + '" value="' + esc(b._id) + '"' + ((sel || []).indexOf(b._id) >= 0 ? ' checked' : '') + '> ' + esc(b.name) + (b.active === false ? ' (বন্ধ)' : '') + '</label>'; }).join('') + '</div>';
   }
   function checked(name) { return [].map.call(document.querySelectorAll('input[name="' + name + '"]:checked'), function (c) { return c.value; }); }
   function siteLink(slug) { return location.origin + '/' + slug; }
 
-  var TABS = [['exams', 'পরীক্ষা'], ['students', 'ছাত্র'], ['batches', 'ব্যাচ'], ['notices', 'নোটিশ'], ['report', 'রিপোর্ট'], ['settings', 'সেটিংস']];
+  var TABS = [['exams', 'পরীক্ষা'], ['students', 'ছাত্র'], ['batches', 'ব্যাচ'], ['guests', 'বাইরের'], ['notices', 'নোটিশ'], ['report', 'রিপোর্ট'], ['bank', 'প্রশ্ন ব্যাংক'], ['settings', 'সেটিংস']];
   function render() {
-    var pend = D.students.filter(function (s) { return s.status === 'pending'; }).length;
+    var pend = ST ? ST.filter(function (s) { return s.status === 'pending'; }).length : D.pending;
     $('s-admin').innerHTML = '<div class="tabs atabs" id="aTabs">' + TABS.map(function (t) {
       return '<button type="button" data-t="' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '">' + t[1] + (t[0] === 'students' && pend ? ' (' + bn(pend) + ')' : '') + '</button>';
     }).join('') + '</div><div id="aBody"></div>';
-    ({ exams: exams, students: students, batches: batches, notices: notices, report: report, settings: settings })[tab]();
+    var open = { exams: exams, students: students, batches: batches, guests: guests, notices: notices, report: A.report, bank: A.bank, settings: settings }[tab], t0 = tab;
+    if (!ST && /^(students|batches|report)$/.test(tab)) {
+      body(DR.scene('fetch', 'ছাত্রদের তালিকা আনা হচ্ছে…'));
+      needStudents().then(function () { if (tab === t0) render(); }, function (e) { if (tab === t0) body('<div class="card">' + esc(DR.msg(e)) + '</div>'); });
+    } else open();
     DR.show('s-admin', true);
   }
   DR.on($('s-admin'), 'click', function (e) {
@@ -84,14 +98,15 @@
         '<span class="chip ' + (DR.rankOpen(x) ? 'ok' : 'gray') + '">র‍্যাঙ্কিং ' + (x.rankMode === 'never' ? 'হবে না' : DR.rankOpen(x) ? 'খোলা' : 'বন্ধ') + '</span>' +
         '<span class="chip ' + (DR.keyOpen(x) ? 'ok' : 'gray') + '">উত্তরপত্র ' + (DR.keyOpen(x) ? 'খোলা' : 'বন্ধ') + '</span></div>' +
         '<p class="small" style="margin:6px 0">মেধাতালিকায় <b>' + bn(st.ranked || 0) + '</b> জন · মোট জমা ' + bn(st.attempts || 0) + ' · গড় ' + DR.num(st.avg || 0) + (st.at ? ' <span class="mut">(হিসাব ' + DR.label(st.at) + ')</span>' : '') + '</p>' +
+        ((x.parts || []).length ? '<p class="small" style="margin:6px 0">' + esc(x.parts.map(function (p) { return p.t; }).join(', ')) + ' নম্বর: ' + (x.partsOn ? '<b>ফলাফলে যোগ হয়েছে</b>' : 'এখনো যোগ হয়নি') + '</p>' : '') +
         (x.slug ? '<div class="linkbox"><input class="inp" readonly value="' + esc(siteLink(x.slug)) + '" onclick="this.select()"><button class="btn pri sm" type="button" data-copy="' + esc(siteLink(x.slug)) + '">📋 কপি</button></div>' : '') +
         '<div class="acts">' + [
           ['edit', '✏️ সম্পাদনা'], [x.status === 'published' ? 'unpub' : 'pub', x.status === 'published' ? '📝 খসড়ায় নিন' : '🚀 প্রকাশ করুন'],
           ['onoff', x.on ? '⏸ বন্ধ করুন' : '▶ চালু করুন'],
-          ['results', '📋 রেজাল্ট'], ['stats', '📊 বিশ্লেষণ'],
+          ['results', '📋 রেজাল্ট'], ['marks', '✍️ লিখিত নম্বর'], ['stats', '📊 বিশ্লেষণ'], ['weak', '📉 ফেল ও দুর্বল'],
           ['rank', DR.rankOpen(x) ? '🙈 র‍্যাঙ্কিং লুকান' : '🏆 র‍্যাঙ্কিং প্রকাশ'], ['key', DR.keyOpen(x) ? '🔒 উত্তরপত্র বন্ধ' : '📖 উত্তরপত্র খুলুন'],
           (x.rankPub || x.keyPub) ? ['auto', '↩️ নিয়মমতো'] : null,
-          ['extend', '⏱ সময় বাড়ান'], ['regrade', '🔁 আবার হিসাব'], ['print', '🖨️ উত্তরপত্র PDF'], ['form', '🔗 ফর্ম লিংক'], ['del', '🗑️ মুছুন']
+          ['extend', '⏱ সময় বাড়ান'], ['regrade', '🔁 আবার হিসাব'], ['print', '🖨️ উত্তরপত্র PDF'], ['form', '📗 শিট ও ফর্ম'], ['del', '🗑️ মুছুন']
         ].filter(Boolean).map(function (b) { return '<button class="btn ghost sm" type="button" data-ex="' + x._id + '" data-op="' + b[0] + '">' + b[1] + '</button>'; }).join('') + '</div></div>';
     });
     body(h);
@@ -141,12 +156,13 @@
       API.get('examPriv/' + x._id).then(function (p) {
         var has = p && p.formUrl;
         DR.modal('<h2>Google Form লিংক</h2><p class="hint">বড় ইভেন্টে অ্যাপ ছাড়া শুধু লিংক দিতে চাইলে। ফর্মের জমাও একই মেধাতালিকায় আসবে (কয়েক মিনিট পরপর)। ফর্মে টাইমার বা উত্তর লক থাকে না।</p>' +
+          (p && p.sheetUrl ? '<p>📗 <a target="_blank" rel="noopener" href="' + esc(p.sheetUrl) + '">প্রশ্ন ও রেসপন্স শিট খুলুন</a></p>' : '') +
           (has ? '<div class="linkbox"><input class="inp" readonly value="' + esc(p.formUrl) + '"><button class="btn pri sm" type="button" data-copy="' + esc(p.formUrl) + '">📋</button></div><p class="small">সম্পাদনা: <a target="_blank" rel="noopener" href="' + esc(p.editUrl) + '">ফর্ম খুলুন</a></p>' : '') +
-          '<div class="err" id="fmE"></div><div class="acts"><button class="btn pri" id="fmGo" type="button">' + (has ? '🔁 প্রশ্ন আবার পাঠান' : '🔗 ফর্ম বানান') + '</button></div>', function (box) {
+          '<div class="err" id="fmE"></div><div class="acts"><button class="btn pri" id="fmGo" type="button">' + (has ? '🔁 আবার সেটআপ' : '📗 শিট ও ফর্ম সেটআপ') + '</button></div>', function (box) {
             box.addEventListener('click', function (e) { var c = e.target.getAttribute('data-copy'); if (c) DR.copy(c); });
             $('fmGo').onclick = function () {
-              var b = this; b.disabled = true; b.textContent = 'বানানো হচ্ছে… (৩০ সেকেন্ড পর্যন্ত)';
-              API.hub('createForm', { examId: x._id }).then(function (r) {
+              var b = this; b.disabled = true; b.textContent = 'বানানো হচ্ছে… (১–২ মিনিট)';
+              API.hub('setupExam', { examId: x._id }).then(function (r) {
                 if (!r.ok) throw new Error(r.message);
                 DR.closeModal(); OPS.form(x);
               }).catch(function (e) { b.disabled = false; b.textContent = 'আবার চেষ্টা'; $('fmE').textContent = DR.msg(e); });
@@ -158,66 +174,17 @@
       API.query('attempts', [['examId', '==', x._id]], null, 1).then(function (a) {
         if (a.length) { DR.toast('জমা আছে এমন পরীক্ষা মোছা যায় না — "খসড়ায় নিন" বা "বন্ধ করুন" ব্যবহার করুন।', 5000); return; }
         DR.confirm('<h2>মুছে ফেলবেন?</h2><p>"' + esc(x.name) + '" আর এর প্রশ্নগুলো মুছে যাবে।</p>', 'মুছুন', act(function () {
-          var ops = [{ op: 'delete', path: 'exams/' + x._id }, { op: 'delete', path: 'examQ/' + x._id }, { op: 'delete', path: 'examKey/' + x._id }, { op: 'delete', path: 'examPriv/' + x._id }];
+          var ops = [{ op: 'delete', path: 'exams/' + x._id }, { op: 'delete', path: 'examQ/' + x._id }, { op: 'delete', path: 'examKey/' + x._id }, { op: 'delete', path: 'examPriv/' + x._id }, { op: 'delete', path: 'marks/' + x._id }];
           if (x.slug) ops.push({ op: 'delete', path: 'slugs/' + x.slug });
           return API.batch(ops);
         }), true);
       });
     },
-    results: function (x) { results(x); },
-    stats: function (x) { stats(x); }
+    results: function (x) { A.results(x); },
+    marks: function (x) { A.marks(x); },
+    stats: function (x) { A.stats(x); },
+    weak: function (x) { A.weak(x); }
   };
-
-  // ───────── results ─────────
-  function results(x) {
-    body(DR.scene('grade', 'রেজাল্ট আনা হচ্ছে…'));
-    Promise.all([API.query('results', [['examId', '==', x._id]]), API.query('attempts', [['examId', '==', x._id], ['status', '==', 'active']])]).then(function (r) {
-      DR.rankList(r[0]);
-      var list = r[0].sort(function (a, b) { return (a._rank || 1e9) - (b._rank || 1e9) || b.score - a.score; });
-      var head = ['মেধাক্রম', 'নাম', 'জেলা', 'মোবাইল', 'নম্বর', 'সঠিক', 'ভুল', 'বাদ', 'সময় (মি.)', 'উৎস', 'ধরন'];
-      var rows = list.map(function (p) {
-        return [p._rank || '—', p.name, p.district, p.phone, p.score, p.correct, p.wrong, p.blank, p.durMin != null ? p.durMin : '', p.source || '', p.practice ? 'অনুশীলন' : p._rank ? 'মেধাতালিকায়' : 'বাদ (একই নম্বরে আগে দিয়েছে)'];
-      });
-      var h = '<div class="card"><div class="arow"><button class="btn ghost sm" id="rsBack" type="button">← পরীক্ষার তালিকা</button><h2 style="margin:0;flex:1">' + esc(x.name) + ' — রেজাল্ট</h2></div>' +
-        '<p class="mut small">মোট ' + bn(list.length) + ' জন · এখন পরীক্ষা দিচ্ছে ' + bn(r[1].length) + ' জন' + (DR.rankOpen(x) ? '' : ' · মেধাক্রম ছাত্রদের কাছে এখনো প্রকাশ হয়নি') + '</p>' +
-        '<div class="arow"><input class="inp" id="rsQ" placeholder="নাম, জেলা বা মোবাইল দিয়ে খুঁজুন"><button class="btn ghost sm" id="rsCsv" type="button">⬇️ CSV (Excel)</button><button class="btn ghost sm" id="rsPrint" type="button">🖨️ প্রিন্ট / PDF</button><button class="btn ghost sm" id="rsHub" type="button">🔁 এখনই হিসাব</button></div>' +
-        '<div class="tblw" style="margin-top:10px"><table class="tbl" id="rsT"></table></div></div>';
-      body(h);
-      function draw(q) {
-        q = DR.en(q || '').toLowerCase();
-        $('rsT').innerHTML = '<tr>' + head.map(function (c) { return '<th>' + c + '</th>'; }).join('') + '</tr>' + rows.filter(function (r2) { return !q || r2.join(' ').toLowerCase().indexOf(q) >= 0; }).map(function (r2) {
-          return '<tr>' + r2.map(function (c, i) { return '<td>' + (i === 4 ? '<b>' + DR.num(c) + '</b>' : esc(typeof c === 'number' ? bn(c) : c)) + '</td>'; }).join('') + '</tr>';
-        }).join('');
-      }
-      draw('');
-      $('rsQ').oninput = function () { draw(this.value); };
-      $('rsBack').onclick = function () { render(); };
-      $('rsCsv').onclick = function () { DR.Print.csv(x.name + ' result', head, rows); };
-      $('rsPrint').onclick = function () { DR.Print.table(x.name + ' — রেজাল্ট', 'মোট ' + bn(list.length) + ' জন', head.slice(0, 9), rows.map(function (r2) { return r2.slice(0, 9); })); };
-      $('rsHub').onclick = function () { API.hub('grade', { examId: x._id, force: true }).then(function () { DR.toast('✅ হিসাব হয়েছে'); results(x); }, function (e) { DR.toast(DR.msg(e)); }); };
-    }).catch(function (e) { body('<div class="card">' + esc(DR.msg(e)) + '</div>'); });
-  }
-
-  // ───────── question-wise analysis ─────────
-  function stats(x) {
-    body(DR.scene('grade', 'উত্তর বিশ্লেষণ হচ্ছে…'));
-    Promise.all([API.get('examQ/' + x._id), API.get('examKey/' + x._id), API.query('attempts', [['examId', '==', x._id], ['status', '==', 'submitted']])]).then(function (r) {
-      var q = (r[0] || {}).q || [], key = r[1] || { k: [] }, atts = r[2].filter(function (a) { return !a.practice; });
-      var n = atts.length || 1;
-      var rows = q.map(function (qq, i) {
-        var c = [0, 0, 0, 0], blank = 0;
-        atts.forEach(function (a) { var v = (a.answers || {})[qq.id]; if (v === undefined) blank++; else c[v]++; });
-        var k = key.k[i], wrongIdx = -1, wrongMax = 0;
-        c.forEach(function (v, j) { if (j !== k && v > wrongMax) { wrongMax = v; wrongIdx = j; } });
-        return { i: i, t: qq.t || ('প্রশ্ন ' + (i + 1)), k: k, right: c[k] / n * 100 || 0, wrong: (n - blank - (c[k] || 0)) / n * 100, blank: blank / n * 100, top: wrongIdx >= 0 ? DR.LBL[wrongIdx] + ') ' + qq.o[wrongIdx] : '—' };
-      }).sort(function (a, b) { return b.wrong - a.wrong; });
-      body('<div class="card"><div class="arow"><button class="btn ghost sm" id="stBack" type="button">← পরীক্ষার তালিকা</button><h2 style="margin:0;flex:1">' + esc(x.name) + ' — প্রশ্নভিত্তিক বিশ্লেষণ</h2></div>' +
-        '<p class="mut small">' + bn(atts.length) + ' জনের উত্তর থেকে · সবচেয়ে বেশি ভুল হওয়া প্রশ্ন ওপরে · ৫০%-এর বেশি ভুল হলে লাল</p><div class="tblw"><table class="tbl"><tr><th>#</th><th>প্রশ্ন</th><th>উত্তর</th><th>সঠিক</th><th>ভুল</th><th>বাদ</th><th>বেশি বাছা ভুল</th></tr>' +
-        rows.map(function (z) { return '<tr' + (z.wrong >= 50 ? ' class="hl"' : '') + '><td>' + bn(z.i + 1) + '</td><td style="min-width:160px">' + esc(z.t) + '</td><td>' + (DR.LBL[z.k] || '—') + '</td><td>' + DR.num(z.right) + '%</td><td>' + DR.num(z.wrong) + '%</td><td>' + DR.num(z.blank) + '%</td><td>' + esc(z.top) + '</td></tr>'; }).join('') +
-        '</table></div></div>');
-      $('stBack').onclick = function () { render(); };
-    }).catch(function (e) { body('<div class="card">' + esc(DR.msg(e)) + '</div>'); });
-  }
 
   // ───────── exam editor ─────────
   function editor(x) {
@@ -227,7 +194,7 @@
     Promise.all([API.get('examQ/' + x._id), API.get('examKey/' + x._id)]).then(function (r) {
       var q = (r[0] || {}).q || [], key = r[1] || { k: [], x: [] };
       ed.q = q.map(function (qq, i) { return { t: qq.t, o: qq.o.slice(), img: qq.img || '', s: qq.s || 1, k: key.k[i], x: (key.x || [])[i] || '' }; });
-      ed.sections = (x.sections || []).map(function (s) { return { n: s.n, title: s.title }; });
+      ed.sections = (x.sections || []).map(function (s) { return { n: s.n, title: s.title, pass: s.pass || 0 }; });
       ed.loaded = true; ed.step = 2; draw();
     });
   }
@@ -376,7 +343,14 @@
     var x = ed.form || ed.x || {};
     var dRules = (x.rules && x.rules.length ? x.rules : DEF_RULES).join('\n');
     var exLines = (x.extras || []).map(function (e) { return [e.t, e.type, e.req ? 'হ্যাঁ' : 'না', (e.opts || []).join(', ')].join(' | '); }).join('\n');
-    var h = '<label class="f">পরীক্ষার নাম</label><input class="inp" id="eName" value="' + esc(x.name || '') + '" placeholder="যেমন: ঢাবি খ ইউনিট মডেল টেস্ট ৫">' +
+    var subs = x.subs != null ? x.subs : ed.sections.filter(function (s) { return s.title; }).map(function (s) {
+      var ix = []; ed.q.forEach(function (z, i) { if (z.s === s.n) ix.push(i + 1); });
+      return s.title + ' | ' + ix[0] + '-' + ix[ix.length - 1] + (s.pass ? ' | ' + s.pass : '');
+    }).join('\n');
+    var h = '<label class="f">সাবজেক্ট (ঐচ্ছিক) — নাম | প্রশ্ন রেঞ্জ | পাস নম্বর</label><textarea class="inp" id="eSubs" placeholder="বাংলা | 1-25 | 8&#10;ইংরেজি | 26-50">' + esc(subs) + '</textarea>' +
+      '<input class="inp" id="eCol1" placeholder="রেঞ্জ কলাম অক্ষরে দিলে (D-AB): প্রশ্ন ১ কোন কলামে" value="' + esc(x.col1 || '') + '">' +
+      '<label class="f">MCQ-এর বাইরের নম্বর (ঐচ্ছিক) — নাম | পূর্ণমান | পাস নম্বর</label><textarea class="inp" id="eParts" style="min-height:60px" placeholder="লিখিত | 40 | 16&#10;উপস্থিতি বোনাস | 0">' + esc(A.partsText(x.parts)) + '</textarea><div class="hint">পরীক্ষার পর "✍️ লিখিত নম্বর" থেকে বসাবেন। পূর্ণমান ০ দিলে সেটা বাড়তি (বোনাস) নম্বর। নম্বর বসানোর পর এই লাইনগুলোর ক্রম বদলাবেন না।</div>' +
+      '<label class="f">পরীক্ষার নাম</label><input class="inp" id="eName" value="' + esc(x.name || '') + '" placeholder="যেমন: ঢাবি খ ইউনিট মডেল টেস্ট ৫">' +
       '<label class="f">বিবরণ (ছাত্ররা দেখবে)</label><textarea class="inp" id="eDesc" placeholder="সিলেবাস, নির্দেশনা…">' + esc(x.desc || '') + '</textarea>' +
       '<label class="f">ছোট লিংক নাম</label><input class="inp" id="eSlug" value="' + esc(x.slug || '') + '" placeholder="যেমন: du-kha-5"><div class="hint">ইংরেজি ছোট হাতের অক্ষর, সংখ্যা আর - চিহ্ন। লিংক হবে ' + esc(location.origin) + '/<b>নাম</b></div>' +
       '<div class="row2"><div><label class="f">শুরু</label><input class="inp" id="eStart" type="datetime-local" value="' + DR.toLocalInput(x.start) + '"></div><div><label class="f">শেষ (মেধাতালিকার শেষ সময়)</label><input class="inp" id="eEnd" type="datetime-local" value="' + DR.toLocalInput(x.end) + '"></div></div>' +
@@ -423,10 +397,40 @@
       lockSec: Math.max(0, Math.min(30, Number($('eLock').value) || 0)), warnLimit: Math.max(0, Math.min(10, Number($('eWarn').value) || 0)),
       visibility: $('eVis').value, batches: $('eVis').value === 'open' ? [] : checked('eB'),
       rankMode: $('eRank').value, keyMode: $('eKey').value, shuffleQ: $('eShQ').checked, shuffleO: $('eShO').checked,
-      rules: $('eRules').value.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean), extras: extras
+      parts: A.parseParts($('eParts').value).list, partsErr: A.parseParts($('eParts').value).err, subs: $('eSubs').value, col1: $('eCol1').value.trim(), rules: $('eRules').value.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean), extras: extras
     };
   }
+  // written / viva / bonus lines: "নাম | পূর্ণমান | পাস"
+  A.partsText = function (p) { return (p || []).map(function (z) { return z.t + ' | ' + z.full + (z.pass ? ' | ' + z.pass : ''); }).join('\n'); };
+  A.parseParts = function (text) {
+    var list = [], err = '';
+    DR.en(text || '').split(/\r?\n/).forEach(function (l) {
+      if (!l.trim() || err) return;
+      var p = l.split('|').map(function (z) { return z.trim(); }), full = Number(p[1]), pass = Number(p[2] || 0);
+      if (!p[0] || p[1] === undefined || p[1] === '' || !(full >= 0) || !(pass >= 0) || (full > 0 && pass > full)) { err = 'MCQ-এর বাইরের নম্বরের এই লাইন ঠিক নেই: ' + l; return; }
+      list.push({ t: p[0].slice(0, 40), full: full, pass: pass });
+    });
+    if (list.length > 5) err = 'সর্বোচ্চ ৫টি ভাগ দেওয়া যায়।';
+    return { list: list, err: err };
+  };
+  function parseSubs(text, col1) {
+    function col(s) { return s.toUpperCase().split('').reduce(function (n, c) { return n * 26 + c.charCodeAt(0) - 64; }, 0); }
+    var base = col(col1 || 'A'), list = [], used = {}, err = '';
+    DR.en(text || '').split('\n').forEach(function (l) {
+      if (!l.trim() || err) return;
+      var p = l.split('|').map(function (z) { return z.trim(); }), m = (p[1] || '').match(/^(\d+|[a-z]{1,2})\s*[-–]\s*(\d+|[a-z]{1,2})$/i);
+      function num(v) { return /^\d+$/.test(v) ? Number(v) : col(v) - base + 1; }
+      var a = m ? num(m[1]) : 0, b = m ? num(m[2]) : 0;
+      if (!p[0] || !(a >= 1 && b >= a && b <= ed.q.length)) { err = 'সাবজেক্টের এই লাইন ঠিক নেই: ' + l; return; }
+      for (var i = a; i <= b; i++) { if (used[i]) err = 'প্রশ্ন ' + i + ' দুই সাবজেক্টে পড়েছে।'; used[i] = list.length + 1; }
+      list.push({ n: list.length + 1, title: p[0], pass: Number(p[2]) || 0 });
+    });
+    if (!err && list.length && Object.keys(used).length !== ed.q.length) err = 'কিছু প্রশ্ন কোনো সাবজেক্টে পড়েনি।';
+    return { list: list, used: used, err: err };
+  }
   function validate(f) {
+    var se = parseSubs(f.subs, f.col1).err; if (se) return se;
+    if (f.partsErr) return f.partsErr;
     if (f.name.length < 3) return 'পরীক্ষার নাম দিন।';
     if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(f.slug) || /^(admin|result|api|img|css|js)$/.test(f.slug)) return 'ছোট লিংক নাম ঠিক নেই (ইংরেজি ছোট হাতের অক্ষর, সংখ্যা, -)।';
     if (!f.start || !f.end) return 'শুরু ও শেষের সময় দিন।';
@@ -458,13 +462,15 @@
     $('edBody').insertAdjacentHTML('beforeend', '<div id="edSaving">' + DR.scene('save', 'সেভ হচ্ছে…') + '</div>');
     API.get('slugs/' + f.slug).then(function (s) {
       if (s && s.examId !== id) throw new Error('"' + f.slug + '" নামটা অন্য পরীক্ষায় আছে — অন্য নাম দিন।');
+      var sp = parseSubs(f.subs, f.col1);
+      if (sp.list.length) { ed.q.forEach(function (z, i) { z.s = sp.used[i + 1]; }); ed.sections = sp.list; }
       var qDoc = ed.q.map(function (z, i) { var o = { id: 'q' + (i + 1), t: z.t, o: z.o, s: z.s }; if (z.img) o.img = z.img; return o; });
       var exam = {
         name: f.name, desc: f.desc, slug: f.slug, start: API.ts(f.start), end: API.ts(f.end), minutes: f.minutes,
         posMark: f.posMark, negMark: f.negMark, passPct: f.passPct, lockSec: f.lockSec, warnLimit: f.warnLimit,
         visibility: f.visibility, batches: f.batches, rankMode: f.rankMode, keyMode: f.keyMode, shuffleQ: f.shuffleQ, shuffleO: f.shuffleO,
-        rules: f.rules, extras: f.extras, totalQ: ed.q.length, fullMarks: ed.q.length * f.posMark,
-        sections: ed.sections.map(function (s) { return { n: s.n, title: s.title, count: ed.q.filter(function (z) { return z.s === s.n; }).length }; }),
+        rules: f.rules, extras: f.extras, parts: f.parts, totalQ: ed.q.length, fullMarks: ed.q.length * f.posMark,
+        sections: ed.sections.map(function (s) { return { n: s.n, title: s.title, pass: s.pass || 0, count: ed.q.filter(function (z) { return z.s === s.n; }).length }; }),
         status: publish ? 'published' : (ed.x ? ed.x.status : 'draft'), updatedAt: API.now()
       };
       if (!ed.x) { exam.createdAt = API.now(); exam.on = true; exam.rankPub = ''; exam.keyPub = ''; exam.stats = {}; }
@@ -477,6 +483,7 @@
       if (ed.x && ed.x.slug && ed.x.slug !== f.slug) ops.push({ op: 'delete', path: 'slugs/' + ed.x.slug });
       return API.batch(ops);
     }).then(function () {
+      if (publish) API.hubBeacon('setupExam', { examId: id });
       DR.toast(publish ? '🚀 প্রকাশ হয়েছে' : '💾 সেভ হয়েছে');
       ed = null; tab = 'exams'; return load(true);
     }).catch(function (e) { var s = $('edSaving'); if (s) s.remove(); $('pErr2').textContent = DR.msg(e); });
@@ -488,7 +495,7 @@
     body('<div class="card"><div class="arow"><input class="inp" id="sQ" placeholder="নাম, মোবাইল বা জেলা" value="' + esc(flt.q) + '">' +
       '<select class="inp" id="sSt" style="flex:0 1 150px"><option value="">সব অবস্থা</option><option value="pending">অপেক্ষায়</option><option value="active">সক্রিয়</option><option value="blocked">বন্ধ</option></select>' +
       '<select class="inp" id="sB" style="flex:0 1 180px"><option value="">সব ব্যাচ</option><option value="-">ব্যাচ নেই</option>' + D.batches.map(function (b) { return '<option value="' + b._id + '">' + esc(b.name) + '</option>'; }).join('') + '</select></div>' +
-      '<div class="acts"><button class="btn pri sm" id="sAdd" type="button">+ ছাত্র যোগ</button><button class="btn ghost sm" id="sImp" type="button">⬆️ একসাথে অনেকজন</button><button class="btn ghost sm" id="sCsv" type="button">⬇️ তালিকা CSV</button></div>' +
+      '<div class="acts"><button class="btn pri sm" id="sAdd" type="button">+ ছাত্র যোগ</button><button class="btn ghost sm" id="sImp" type="button">⬆️ একসাথে অনেকজন</button><button class="btn ghost sm" id="sCsv" type="button">⬇️ তালিকা CSV</button><button class="btn ghost sm" id="sRe" type="button">🔄 নতুন করে আনুন</button></div>' +
       '<div id="sList" style="margin-top:10px"></div></div>');
     $('sSt').value = flt.st; $('sB').value = flt.b;
     $('sQ').oninput = function () { flt.q = this.value; list(); };
@@ -496,6 +503,7 @@
     $('sB').onchange = function () { flt.b = this.value; list(); };
     $('sAdd').onclick = function () { importer(true); };
     $('sImp').onclick = function () { importer(false); };
+    $('sRe').onclick = function () { DR.toast('আনা হচ্ছে…'); needStudents(true).then(function () { DR.toast('✅ তালিকা হালনাগাদ'); render(); }, function (e) { DR.toast(DR.msg(e)); }); };
     $('sCsv').onclick = function () { DR.Print.csv('students', ['নাম', 'জেলা', 'মোবাইল', 'ব্যাচ', 'অবস্থা'], filtered().map(function (s) { return [s.name, s.district, s.phone, (s.batches || []).map(bname).join('; '), s.status]; })); };
     list();
   }
@@ -526,7 +534,7 @@
     var s = D.students.filter(function (z) { return z._id === uid; })[0];
     DR.modal('<h2>অনুমোদন: ' + esc(s.name) + '</h2><p class="mut small">' + esc(s.phone) + ' · ' + esc(s.district || '') + '</p><label class="f">ব্যাচ</label>' + checks('apB', s.batches) +
       '<div class="acts"><button class="btn ok" type="button" id="apGo">✅ অনুমোদন দিন</button></div>', function () {
-        $('apGo').onclick = act(function () { DR.closeModal(); return API.update('students/' + uid, { status: 'active', batches: checked('apB') }); });
+        $('apGo').onclick = act(function () { DR.closeModal(); var d = { status: 'active', batches: checked('apB') }; return API.update('students/' + uid, d).then(function () { patchStudent(uid, d); }); });
       });
   }
   function edit(s) {
@@ -537,10 +545,10 @@
       '<div class="err" id="seE"></div><div class="acts"><button class="btn pri" type="button" id="seGo">সেভ</button><button class="btn warn" type="button" id="seR">🔑 PIN রিসেট</button>' +
       '<a class="btn ghost" target="_blank" rel="noopener" href="https://wa.me/88' + esc(s.phone) + '">WhatsApp</a></div>', function () {
         $('seS').value = s.status;
-        $('seGo').onclick = act(function () { DR.closeModal(); return API.update('students/' + s._id, { name: $('seN').value.trim(), district: $('seD').value.trim(), status: $('seS').value, batches: checked('seB') }); });
+        $('seGo').onclick = act(function () { DR.closeModal(); var d = { name: DR.name($('seN').value), district: $('seD').value.trim(), status: $('seS').value, batches: checked('seB') }; return API.update('students/' + s._id, d).then(function () { patchStudent(s._id, d); }); });
         $('seR').onclick = function () {
           DR.confirm('<h2>PIN রিসেট করবেন?</h2><p>' + esc(s.name) + ' পরের বার লগইনে নিজের নাম দিয়ে নতুন PIN বানাবে।</p>', 'রিসেট', act(function () {
-            return API.hub('resetPin', { uid: s._id }).then(function (r) { if (!r.ok) throw new Error(r.message); return '✅ PIN রিসেট হয়েছে'; });
+            return API.hub('resetPin', { uid: s._id }).then(function (r) { if (!r.ok) throw new Error(r.message); patchStudent(s._id, { pinSet: false }); return '✅ PIN রিসেট হয়েছে'; });
           }));
         };
       });
@@ -562,10 +570,23 @@
           if (!r.ok) { $('imE').textContent = r.message; return; }
           $('imE').className = 'okmsg';
           $('imE').textContent = '✅ নতুন ' + bn(r.added) + ' জন, আপডেট ' + bn(r.updated) + ' জন' + (r.bad && r.bad.length ? ' · বাদ: লাইন ' + r.bad.join(', ') + ' (নাম বা নম্বর ঠিক নেই)' : '');
-          load(true);
+          needStudents(true).then(function () { load(true); });
         }).catch(function (e) { b.disabled = false; b.textContent = 'যোগ করুন'; $('imE').textContent = DR.msg(e); });
       };
     });
+  }
+
+  function guests() {
+    body(DR.scene('fetch', 'বাইরের পরীক্ষার্থী আনা হচ্ছে…'));
+    API.query('guests', []).then(function (L) {
+      if (tab !== 'guests') return;
+      L.sort(function (a, b) { return (b.lastAt || 0) - (a.lastAt || 0); });
+      var head = ['নাম', 'মোবাইল', 'জেলা', 'শেষ পরীক্ষা', 'নম্বর'];
+      var rows = L.map(function (g) { return [g.name, g.phone, g.district, g.lastExam, g.lastScore]; });
+      body('<div class="card"><h2>বাইরের পরীক্ষার্থী (' + bn(L.length) + ')</h2><button class="btn ghost sm" id="gCsv" type="button">⬇️ CSV</button><div class="tblw"><table class="tbl"><tr><th>#</th><th>' + head.join('</th><th>') + '</th></tr>' +
+        rows.map(function (r, i) { return '<tr><td>' + bn(i + 1) + '</td>' + r.map(function (c) { return '<td>' + esc(c) + '</td>'; }).join('') + '</tr>'; }).join('') + '</table></div></div>');
+      $('gCsv').onclick = function () { DR.Print.csv('outside students', head, rows); };
+    }).catch(function (e) { body('<div class="card">' + esc(DR.msg(e)) + '</div>'); });
   }
 
   // ═════════ BATCHES ═════════
@@ -595,33 +616,6 @@
     [].forEach.call(document.querySelectorAll('[data-noff]'), function (a) { a.onclick = function (e) { e.preventDefault(); act(function () { return API.update('notices/' + a.getAttribute('data-noff'), { active: false }); })(); }; });
   }
 
-  // ═════════ REPORT ═════════
-  function report() {
-    body('<div class="card"><h2>ব্যাচের রিপোর্ট</h2><select class="inp" id="rpB"><option value="">— ব্যাচ বেছে নিন —</option>' + D.batches.map(function (b) { return '<option value="' + b._id + '">' + esc(b.name) + '</option>'; }).join('') + '</select><div id="rpOut"></div></div>');
-    $('rpB').onchange = function () {
-      var bid = this.value; if (!bid) return;
-      var ex = D.exams.filter(function (x) { return x.status === 'published' && DR.phase(x) === 'ended' && (x.visibility === 'open' || (x.batches || []).indexOf(bid) >= 0); }).sort(function (a, b) { return a.end - b.end; });
-      var st = D.students.filter(function (s) { return (s.batches || []).indexOf(bid) >= 0 && s.status === 'active'; });
-      if (!ex.length) { $('rpOut').innerHTML = '<p class="mut">এই ব্যাচের কোনো পরীক্ষা এখনো শেষ হয়নি।</p>'; return; }
-      $('rpOut').innerHTML = DR.scene('grade', 'রিপোর্ট তৈরি হচ্ছে…');
-      Promise.all(ex.map(function (x) { return API.query('results', [['examId', '==', x._id]]); })).then(function (all) {
-        var rows = st.map(function (s) {
-          var p = all.map(function (list) { var r = list.filter(function (z) { return z.uid === s._id && !z.practice; })[0]; return r && r.fullMarks ? Math.round(r.score / r.fullMarks * 1000) / 10 : null; });
-          var got = p.filter(function (v) { return v !== null; });
-          return { s: s, p: p, att: got.length, miss: p.length - got.length, avg: got.length ? Math.round(got.reduce(function (a, b) { return a + b; }, 0) / got.length * 10) / 10 : null };
-        }).sort(function (a, b) { return (a.avg === null ? -1 : a.avg) - (b.avg === null ? -1 : b.avg); });
-        var h = '<p class="mut small">শেষ হওয়া ' + bn(ex.length) + 'টি পরীক্ষা · গড় ৪০%-এর কম বা একটাও না দিলে লাল · দুর্বলরা ওপরে</p><div class="tblw"><table class="tbl"><tr><th>নাম</th><th>দিয়েছে</th><th>দেয়নি</th><th>গড় %</th>' +
-          ex.map(function (x) { return '<th>' + esc(x.name) + '</th>'; }).join('') + '<th></th></tr>' + rows.map(function (r) {
-            var msg = 'আসসালামু আলাইকুম ' + r.s.name + ', DreamRise থেকে বলছি। ' + (r.avg === null ? 'তুমি এখনো কোনো পরীক্ষা দাওনি।' : 'তোমার গড় নম্বর ' + r.avg + '%' + (r.miss ? ', ' + r.miss + 'টি পরীক্ষা দাওনি' : '') + '।') + ' কোথায় সমস্যা হচ্ছে জানাও, আমরা পাশে আছি।';
-            return '<tr' + (r.avg === null || r.avg < 40 ? ' class="hl"' : '') + '><td>' + esc(r.s.name) + '<br><span class="mut small">' + esc(r.s.phone) + '</span></td><td>' + bn(r.att) + '</td><td>' + bn(r.miss) + '</td><td><b>' + (r.avg === null ? '—' : DR.num(r.avg)) + '</b></td>' +
-              r.p.map(function (v) { return '<td>' + (v === null ? '<span class="mut">—</span>' : DR.num(v)) + '</td>'; }).join('') +
-              '<td><a class="btn ghost sm" target="_blank" rel="noopener" href="https://wa.me/88' + esc(r.s.phone) + '?text=' + encodeURIComponent(msg) + '">WhatsApp</a></td></tr>';
-          }).join('') + '</table></div>';
-        $('rpOut').innerHTML = h;
-      }).catch(function (e) { $('rpOut').textContent = DR.msg(e); });
-    };
-  }
-
   // ═════════ SETTINGS ═════════
   function settings() {
     body('<div class="card"><h2>সংযোগ পরীক্ষা</h2><div id="setHub">' + DR.scene('fetch', 'Hub-এর সাথে কথা বলা হচ্ছে…') + '</div></div>' +
@@ -630,8 +624,8 @@
       '<div class="err" id="adErr"></div><div class="acts"><button class="btn pri" id="adGo" type="button">যোগ করুন</button></div></div>' +
       '<div class="card"><h2>অ্যাপ</h2><p class="small">Android অ্যাপ (APK) GitHub থেকে বানানো হয়। ফোনে ইনস্টল না করেও এই সাইটটা হোমস্ক্রিনে যোগ করা যায় — ব্রাউজারের মেনু → "Add to Home screen"।</p></div>');
     API.hub('ping', {}).then(function (r) {
-      $('setHub').innerHTML = r && r.ok ? '<div class="note info on">✅ Hub চালু আছে (v' + esc(r.version) + ') · প্রজেক্ট ' + esc(r.project || '') + ' · শেষ স্বয়ংক্রিয় কাজ: ' + (r.lastJob ? DR.label(r.lastJob) : 'এখনো চলেনি') + '</div>'
-        : '<div class="note warn on">⚠️ Hub উত্তর দিল, কিন্তু ঠিকমতো সেটআপ হয়নি: ' + esc((r && r.message) || '') + '</div>';
+      $('setHub').innerHTML = (r && r.ok && !(parseFloat(r.version) >= 1.3) ? '<div class="note warn on">⚠️ Hub পুরোনো (v' + esc(r.version) + ')। নতুন hub.gs পেস্ট করে Deploy → Manage deployments → New version দিন, নইলে লিখিত নম্বর ও একই নম্বরে আবার দেওয়া পরীক্ষার হিসাব চলবে না।</div>' : '') + (r && r.ok ? '<div class="note info on">✅ Hub চালু আছে (v' + esc(r.version) + ') · প্রজেক্ট ' + esc(r.project || '') + ' · শেষ স্বয়ংক্রিয় কাজ: ' + (r.lastJob ? DR.label(r.lastJob) : 'এখনো চলেনি') + '</div>'
+        : '<div class="note warn on">⚠️ Hub উত্তর দিল, কিন্তু ঠিকমতো সেটআপ হয়নি: ' + esc((r && r.message) || '') + '</div>');
     }, function (e) { $('setHub').innerHTML = '<div class="note warn on">⚠️ Hub-এ পৌঁছানো গেল না: ' + esc(DR.msg(e)) + '</div>'; });
     $('adGo').onclick = function () {
       var b = this; $('adErr').textContent = '';

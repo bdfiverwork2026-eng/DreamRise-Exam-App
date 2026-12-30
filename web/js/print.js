@@ -7,7 +7,7 @@
   var CSS = '#printArea{display:none}' +
     '@media print{body.printing>*:not(#printArea){display:none!important}body.printing #printArea{display:block}' +
     '@page{size:A4;margin:12mm 11mm}}' +
-    '#printArea{font-family:"Hind Siliguri","Noto Sans Bengali",sans-serif;color:#111;font-size:12.5px;line-height:1.45}' +
+    '#printArea{font-family:"Anek Bangla","Noto Sans Bengali",sans-serif;color:#111;font-size:12.5px;line-height:1.45}' +
     '#printArea .ph{display:flex;align-items:center;gap:12px;border-bottom:2px solid #0f1f3d;padding-bottom:8px;margin-bottom:10px}' +
     '#printArea .ph img{height:34px}#printArea .ph .t{font-size:16px;font-weight:700}#printArea .ph .s{font-size:12px;color:#555}' +
     '#printArea .sec{background:#e8f0fb;color:#1a4f9c;font-weight:700;padding:4px 8px;border-radius:6px;margin:8px 0 6px;break-after:avoid}' +

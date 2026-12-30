@@ -4,6 +4,7 @@
   var DR = window.DR, $ = DR.$, esc = DR.esc, bn = DR.bn;
   var E = DR.Exam = {};
   var x = null, examId = '', slug = '', who = null, att = null, aid = '', st = null, qs = [], timers = {};
+  var rep = false;          // a repeat try with a number that already sat this exam: nothing is saved
 
   var DEFAULT_RULES = [
     'একবার শুরু করলে টাইমার থামবে না; সময় শেষ হলে নিজে থেকেই জমা হয়ে যাবে।',
@@ -16,7 +17,7 @@
 
   // ───────── entry ─────────
   E.open = function (s) {
-    slug = s; clearTimers(); DR.examRunning = false;
+    slug = s; clearTimers(); DR.examRunning = false; rep = false; att = null;
     DR.setTitle('পরীক্ষা');
     DR.loading('fetch', 'পরীক্ষার তথ্য আনা হচ্ছে…', 'নেটওয়ার্ক থেকে প্রশ্নপত্রের খবর আসছে');
     API.get('slugs/' + slug).then(function (r) {
@@ -25,12 +26,12 @@
       return API.get('exams/' + examId, true);
     }).then(function (ex) {
       if (!ex || ex.status !== 'published') throw { code: 'nf' };
-      x = ex; DR.setTitle(x.name);
+      x = ex; x._id = examId; DR.setTitle(x.name);
       return DR.Student.whoami();
     }).then(function (w) {
       who = w; DR.Student.showWho();
       if (w.kind === 'admin') { who = { kind: 'none' }; }
-      if (w.kind === 'student' && w.student.status !== 'active') { DR.fail('অ্যাকাউন্ট এখনো চালু হয়নি', 'অ্যাডমিন অনুমোদন দিলে পরীক্ষা দিতে পারবেন।'); return; }
+      if (w.kind === 'student' && (w.student.status === 'blocked' || (w.student.status !== 'active' && x.visibility === 'batch'))) { DR.fail('অ্যাকাউন্ট এখনো চালু হয়নি', 'অ্যাডমিন অনুমোদন দিলে পরীক্ষা দিতে পারবেন।'); return; }
       if (x.visibility === 'batch' && w.kind === 'student' && !inBatch()) { DR.fail('এই পরীক্ষা তোমার ব্যাচের জন্য নয়', 'ভুল মনে হলে অ্যাডমিনকে জানাও।'); return; }
       if (w.kind === 'student' || w.kind === 'anon') return findAttempt();
       route();
@@ -43,7 +44,9 @@
   function findAttempt() {
     var uid = API.user().uid; aid = examId + '_' + uid;
     return API.get('attempts/' + aid, true).then(function (a) {
-      if (!a) { route(); return; }
+      if (!a) {
+        return earlier().then(function (e) { if (!e) { route(); return; } att = e; aid = examId + '_' + e.uid; showDone(false); });
+      }
       att = a;
       if (a.status === 'active') {
         var dl = deadline();
@@ -52,6 +55,11 @@
       } else if (x.extras && x.extras.length && !a.extras && Date.now() - a.submittedAt < 19 * 60e3) showExtras();
       else showDone(false);
     });
+  }
+  // my number's first finished try, sat without logging in (or from a Google Form)
+  function earlier() {
+    if (who.kind !== 'student') return Promise.resolve(null);
+    return DR.Student.byPhone('attempts', examId).then(function (L) { return DR.Student.firstOf(L.filter(function (z) { return z.status === 'submitted'; }), 'startedAt')[examId] || null; }, function () { return null; });
   }
   function deadline() { return att.startedAt + (Number(x.minutes) + Number(att.extraMin || 0)) * 60e3; }
   function route() { if (DR.nowS() < x.start) waitRoom(); else join(); }
@@ -125,7 +133,7 @@
     $('jErr').textContent = '';
     if (who.kind === 'student') { name = DR.me.name; dist = DR.me.district || ''; phone = DR.me.phone; }
     else {
-      name = $('gName').value.trim(); dist = $('gDist').value.trim(); phone = DR.phone($('gPhone').value);
+      name = DR.name($('gName').value); dist = DR.name($('gDist').value); phone = DR.phone($('gPhone').value);
       if (name.length < 2) { $('jErr').textContent = 'নাম লিখুন।'; return; }
       if (!dist) { $('jErr').textContent = 'জেলা লিখুন।'; return; }
       if (!phone) { $('jErr').textContent = 'সঠিক মোবাইল নম্বর দিন।'; return; }
@@ -136,23 +144,73 @@
       var uid = API.user().uid; aid = examId + '_' + uid;
       return API.get('attempts/' + aid, true).then(function (a) {
         if (a) { att = a; return; }
+        return API.get('taken/' + examId + '_' + phone, true).catch(function () { return null; }).then(function (t) {
+          if (t && t.uid !== uid) { b.textContent = 'পরীক্ষা শুরু করুন'; b.disabled = false; askRepeat(name, dist, phone); return 'repeat'; }
+          return create();
+        });
+        function create() {
         var doc = function (practice) {
           return { examId: examId, uid: uid, name: name.slice(0, 60), district: dist.slice(0, 40), phone: phone, startedAt: API.now(), status: 'active',
             answers: {}, tabWarnings: 0, extraMin: 0, graded: false, practice: practice, guest: !!API.user().anon, source: window.Capacitor ? 'app' : 'web', device: navigator.userAgent.slice(0, 120) };
         };
         var practice = DR.nowS() > x.end;
-        return API.set('attempts/' + aid, doc(practice)).catch(function (e) {
-          if (e.code === 'permission-denied') return API.set('attempts/' + aid, doc(!practice)); // clock at the boundary
-          throw e;
-        }).then(function () { return API.get('attempts/' + aid, true); }).then(function (a2) { att = a2; });
+        // the attempt and the "this number has sat" mark are written together; plain attempt as a fallback
+        var both = function (p) { return API.batch([{ op: 'set', path: 'attempts/' + aid, data: doc(p) }, { op: 'set', path: 'taken/' + examId + '_' + phone, data: { examId: examId, phone: phone, uid: uid, at: API.now() } }]); };
+        var plain = function (p) { return API.set('attempts/' + aid, doc(p)); };
+        function denied(next) { return function (e) { if (e && e.code === 'permission-denied') return next(); throw e; }; }
+        return both(practice).catch(denied(function () { return both(!practice); }))      // clock at the boundary
+          .catch(denied(function () { return plain(practice); })).catch(denied(function () { return plain(!practice); })).then(function () { return API.get('attempts/' + aid, true); }).then(function (a2) { att = a2; });
+        }
       });
-    }).then(function () {
+    }).then(function (z) {
+      if (z === 'repeat') return;
       if (att.status !== 'active') { showDone(false); return; }
       loadPaper(false);
     }).catch(function (e) {
       b.disabled = false; b.textContent = 'পরীক্ষা শুরু করুন';
       $('jErr').textContent = e.code === 'permission-denied' ? 'এই পরীক্ষা এখন দেওয়া যাচ্ছে না (বন্ধ আছে বা তোমার জন্য নয়)।' : DR.msg(e);
     });
+  }
+
+  // ───────── repeat try (same number again) ─────────
+  function askRepeat(name, dist, phone) {
+    DR.confirm('<h2>এই নম্বরে আগেই পরীক্ষা দেওয়া হয়েছে</h2><p>আবার দিতে পারবে। শেষে তোমার উত্তর আর নম্বর দেখাবে, কিন্তু <b>সেভ হবে না</b>। মেধাতালিকা আর ড্যাশবোর্ডে প্রথমবারেরটাই থাকবে।</p><p class="mut small">আগে নিজে না দিয়ে থাকলে শুরু কোরো না, অ্যাডমিনকে জানাও।</p>', 'আবার দেব', function () { startRepeat(name, dist, phone); });
+  }
+  function startRepeat(name, dist, phone) {
+    rep = true; aid = examId + '_' + API.user().uid + '_r' + Date.now();
+    att = { name: name, district: dist, phone: phone, startedAt: DR.nowS(), status: 'active', answers: {}, extraMin: 0, tabWarnings: 0 };
+    loadPaper(false);
+  }
+  // same rule as the Hub's _grade (MCQ part)
+  E.gradeLocal = function (ex, q, key, ans) {
+    var pos = Number(ex.posMark || 1), neg = Number(ex.negMark || 0), T = {}, S = {}, c = 0, w = 0, b = 0;
+    (ex.sections || []).forEach(function (s) { T[s.n] = s; });
+    q.forEach(function (qq, i) {
+      var n = qq.s || 1, z = S[n] || (S[n] = { n: n, title: (T[n] || {}).title || '', correct: 0, wrong: 0, blank: 0, score: 0, pass: null }), v = ans[qq.id];
+      if (v === undefined || v === null || v === '') { b++; z.blank++; } else if (Number(v) === Number(key.k[i])) { c++; z.correct++; z.score += pos; } else { w++; z.wrong++; z.score -= neg; }
+    });
+    var secs = Object.keys(S).sort(function (p, r) { return p - r; }).map(function (k) { var z = S[k], need = Number((T[k] || {}).pass || 0); if (need) z.pass = z.score >= need; z.score = Math.round(z.score * 100) / 100; return z; });
+    var score = Math.round((c * pos - w * neg) * 100) / 100, full = q.length * pos, pp = Number(ex.passPct || 0), m = secs.filter(function (z) { return z.pass !== null; });
+    return { score: score, correct: c, wrong: w, blank: b, fullMarks: full, secs: secs, pass: pp || m.length ? (!pp || (full > 0 && score / full * 100 >= pp)) && m.every(function (z) { return z.pass; }) : null };
+  };
+  function finishRepeat() {
+    var ans = st.answers;
+    API.get('examQ/' + examId).then(function (d) {
+      var q = (d && d.q) || [];
+      var graded = DR.keyOpen(x) ? API.get('examKey/' + examId).then(function (key) { return { key: key, r: E.gradeLocal(x, q, key, ans) }; })
+        : API.hub('gradeOnce', { examId: examId, phone: att.phone, answers: ans }).then(function (h) { if (!h || !h.ok) return { key: null, r: null, why: (h && h.message) || '' }; return { key: null, r: h.result }; }, function (e) { return { key: null, r: null, why: DR.msg(e) }; });
+      return graded.then(function (g) {
+        finishRunning(); DR.store(lsKey(), null);
+        E._rv = { ex: x, q: q, key: g.key, mine: { answers: ans, status: 'submitted' } };
+        $('rvName').textContent = x.name + ' — তোমার উত্তর';
+        $('rvSum').innerHTML = (g.r ? DR.Student.resultHtml(x, Object.assign({ practice: true, repeat: true }, g.r)) : '<div class="note warn on">নম্বর হিসাব করা গেল না। ' + esc(g.why) + '</div><p class="mut small">এবারের উত্তর সেভ হয়নি।</p>') +
+          (g.key ? '' : '<p class="mut small">নিচে তোমার দেওয়া উত্তর। কোনটা সঠিক সেটা উত্তরপত্র খুললে দেখা যাবে।</p>') + '<div class="acts"><a class="btn pri sm" href="/' + slug + '">প্রথমবারের রেজাল্ট</a></div>';
+        ['rvTabs', 'rvPrint'].forEach(function (i) { $(i).classList.toggle('hide', !g.key); });
+        $('rvMerit').classList.add('hide');
+        $('rvDrill').classList.toggle('hide', !g.key || !DR.Practice.fromPaper(x, q, g.key, E._rv.mine).length);
+        drawReview('all'); DR.show('s-review');
+      });
+    }).catch(function (e) { DR.fail('ফল দেখানো গেল না', DR.msg(e), function () { DR.loading('grade', 'নম্বর হিসাব হচ্ছে…'); finishRepeat(); }); });
   }
 
   // ───────── paper ─────────
@@ -203,10 +261,7 @@
     timers.save = setInterval(function () { if (st.dirty) save(false); }, 120000);
     count();
   }
-  function img(u) {                                  // Drive share links → direct image
-    var m = String(u).match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=)([\w-]{20,})/);
-    return m ? 'https://drive.google.com/thumbnail?id=' + m[1] + '&sz=w1200' : u;
-  }
+  var img = DR.img;
   function watermark() {
     var t = (att.name || '') + ' · ' + (att.phone || '');
     var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="260" height="150"><text x="10" y="80" transform="rotate(-20 130 75)" font-size="14" fill="#0f1f3d" font-family="sans-serif">' + esc(t) + '</text></svg>';
@@ -237,7 +292,7 @@
       }, 100);
     }
   });
-  function local() { DR.store(lsKey(), { answers: st.answers, locked: st.locked, tabs: st.tabs }); $('xSaved').textContent = 'উত্তর এই ফোনে জমা হয়েছে · সার্ভারে পাঠানো হয় কিছুক্ষণ পরপর'; }
+  function local() { DR.store(lsKey(), { answers: st.answers, locked: st.locked, tabs: st.tabs }); $('xSaved').textContent = rep ? '🔁 আবার দেওয়া পরীক্ষা — সেভ হবে না' : 'উত্তর এই ফোনে জমা হয়েছে · সার্ভারে পাঠানো হয় কিছুক্ষণ পরপর'; }
   function count() {
     var n = qs.filter(function (q) { return st.answers[q.id] !== undefined; }).length;
     $('xCnt').textContent = bn(n) + '/' + bn(qs.length);
@@ -252,6 +307,7 @@
   }
   function save(final) {
     st.dirty = false;
+    if (rep) return Promise.resolve();
     return API.update('attempts/' + aid, { answers: st.answers, tabWarnings: st.tabs }).then(function () {
       $('xSaved').textContent = '☁️ সার্ভারে সেভ হয়েছে ' + DR.label(DR.nowS()).split(', ')[1];
     }, function () { st.dirty = true; });
@@ -292,6 +348,7 @@
   function submit(reason) {
     if (st.submitting) return;
     st.submitting = true; DR.closeModal(); clearTimers(); local();
+    if (rep) { DR.loading('grade', 'নম্বর হিসাব হচ্ছে…'); finishRepeat(); return; }
     DR.loading('save', 'উত্তর জমা হচ্ছে…', 'খাতা সার্ভারে পৌঁছে দেওয়া হচ্ছে');
     var tries = 0;
     (function go() {
@@ -357,12 +414,16 @@
     if (DR.keyOpen(x)) acts += '<a class="btn ghost" data-go href="/' + slug + '/review">উত্তরপত্র</a>';
     if (DR.rankOpen(x) && x.rankMode !== 'never') acts += '<a class="btn ghost" data-go href="/' + slug + '/merit">🏆 মেধাতালিকা</a>';
     if (!who || who.kind !== 'student') acts += '<a class="btn ghost" data-go href="/result">রেজাল্ট খুঁজুন</a>';
+    if (!who || who.kind !== 'student') acts += '<button class="btn ghost" type="button" id="otherBtn">👥 অন্য কেউ পরীক্ষা দেবে</button>';
+    if (x.on && DR.nowS() >= x.start) acts += '<button class="btn ghost" type="button" id="againBtn">🔁 আবার দাও (সেভ হবে না)</button>';
     $('doneActs').innerHTML = acts;
+    DR.on($('againBtn'), 'click', function () { askRepeat(att.name, att.district || '', att.phone); });
+    DR.on($('otherBtn'), 'click', function () { API.signOut().then(function () { location.reload(); }); });
     if (late) API.hubBeacon('grade', { examId: examId });
     var stop = API.listen('results/' + rid, function (r) {
       if (!r) return;
       try { localStorage.removeItem(lsKey()); } catch (e) {}
-      DR.Student.withRank(x, r, function (rr) { $('doneRes').innerHTML = DR.Student.resultHtml(x, rr); });
+      DR.Student.withRank(x, r, function (rr) { $('doneRes').innerHTML = DR.Student.resultHtml(x, rr); DR.Fx.celebrate(x, rr); });
       if (stop) stop();
       clearTimeout(timers.slow);
     });
@@ -381,7 +442,7 @@
       if (!r) throw { code: 'nf' }; examId = r.examId;
       return API.get('exams/' + examId, true);
     }).then(function (e) {
-      if (!e) throw { code: 'nf' }; ex = e; x = e;
+      if (!e) throw { code: 'nf' }; ex = e; x = e; x._id = examId;
       if (!DR.keyOpen(e)) throw { code: 'locked' };
       return API.user() ? null : API.signInAnon();
     }).then(function () {
@@ -393,12 +454,20 @@
         API.get('attempts/' + examId + '_' + uid).catch(function () { return null; }),
         API.get('results/' + examId + '_' + uid).catch(function () { return null; })]);
     }).then(function (r) {
+      if (r[2] || who.kind !== 'student') return r;
+      return earlier().then(function (a) {             // sat with my number without logging in
+        if (!a) return r;
+        return API.get('results/' + examId + '_' + a.uid).catch(function () { return null; }).then(function (z) { return [r[0], r[1], a, z]; });
+      });
+    }).then(function (r) {
       q = r[0] && r[0].q || []; key = r[1] || { k: [], x: [] }; mine = r[2]; myRes = r[3];
       DR.Exam._rv = { ex: ex, q: q, key: key, mine: mine };
       $('rvName').textContent = ex.name + ' — উত্তরপত্র';
       $('rvSum').innerHTML = myRes ? '<p>তোমার নম্বর <b>' + DR.num(myRes.score) + '</b>/' + DR.num(myRes.fullMarks) + ' · সঠিক ' + bn(myRes.correct) + ' · ভুল ' + bn(myRes.wrong) + ' · বাদ ' + bn(myRes.blank) + '</p>' : '<p class="mut small">তুমি এই পরীক্ষা দাওনি — শুধু সঠিক উত্তর ও ব্যাখ্যা দেখানো হচ্ছে।</p>';
       $('rvMerit').setAttribute('href', '/' + s + '/merit'); $('rvMerit').setAttribute('data-go', '');
       $('rvMerit').classList.toggle('hide', !(DR.rankOpen(ex) && ex.rankMode !== 'never'));
+      $('rvDrill').classList.toggle('hide', !DR.Practice.fromPaper(ex, q, key, mine).length);
+      ['rvTabs', 'rvPrint'].forEach(function (i) { $(i).classList.remove('hide'); });
       drawReview('all');
       DR.show('s-review');
     }).catch(function (e) {
@@ -411,21 +480,25 @@
     var R = DR.Exam._rv, ans = (R.mine && R.mine.answers) || {}, secTitle = {}, last = null, h = '';
     (R.ex.sections || []).forEach(function (s) { secTitle[s.n] = s.title; });
     R.q.forEach(function (q, i) {
-      var k = R.key.k[i], a = ans[q.id], state = a === undefined ? 's' : a === k ? 'r' : 'w';
+      var k = R.key ? R.key.k[i] : -1, a = ans[q.id], state = a === undefined ? 's' : !R.key ? 'n' : a === k ? 'r' : 'w';
       if (filter === 'wrong' && state !== 'w') return;
       if (filter === 'skip' && state !== 's') return;
       if ((R.ex.sections || []).length > 1 && q.s !== last) { h += '<div class="secdiv">📘 ' + esc(secTitle[q.s] || ('অংশ ' + bn(q.s))) + '</div>'; last = q.s; }
-      h += '<div class="q"><div class="qt"><b>' + bn(i + 1) + '.</b>' + esc(q.t || '') + (R.mine ? '<span class="tagr ' + state + '">' + (state === 'r' ? 'সঠিক' : state === 'w' ? 'ভুল' : 'উত্তর দাওনি') + '</span>' : '') + '</div>' +
+      h += '<div class="q"><div class="qt"><b>' + bn(i + 1) + '.</b>' + esc(q.t || '') + (R.mine && state !== 'n' ? '<span class="tagr ' + state + '">' + (state === 'r' ? 'সঠিক' : state === 'w' ? 'ভুল' : 'উত্তর দাওনি') + '</span>' : '') + '</div>' +
         (q.img ? '<img class="qimg" loading="lazy" src="' + esc(img(q.img)) + '" alt="">' : '') +
-        q.o.map(function (o, j) { return '<div class="opt' + (j === k ? ' right' : j === a ? ' wrong' : '') + '"><span class="lb">' + DR.LBL[j] + '</span><span>' + esc(o) + '</span></div>'; }).join('') +
-        (R.key.x && R.key.x[i] ? '<div class="expl">💡 ' + esc(R.key.x[i]) + '</div>' : '') + '</div>';
+        q.o.map(function (o, j) { return '<div class="opt' + (j === k ? ' right' : j === a ? (R.key ? ' wrong' : ' sel') : '') + '"><span class="lb">' + DR.LBL[j] + '</span><span>' + esc(o) + '</span></div>'; }).join('') +
+        (R.key && R.key.x && R.key.x[i] ? '<div class="expl">💡 ' + esc(R.key.x[i]) + '</div>' : '') + '</div>';
     });
+    [].forEach.call($('rvTabs').children, function (b) { b.classList.toggle('on', b.getAttribute('data-f') === filter); });
     $('rvList').innerHTML = h || '<div class="card empty">এই তালিকায় কোনো প্রশ্ন নেই।</div>';
   }
   DR.on($('rvTabs'), 'click', function (e) {
     var f = e.target.getAttribute('data-f'); if (!f) return;
     [].forEach.call(this.children, function (b) { b.classList.toggle('on', b.getAttribute('data-f') === f); });
     drawReview(f);
+  });
+  DR.on($('rvDrill'), 'click', function () {
+    var R = DR.Exam._rv; DR.Practice.start(DR.Practice.fromPaper(R.ex, R.q, R.key, R.mine));
   });
   DR.on($('rvPrint'), 'click', function () {
     var R = DR.Exam._rv; DR.Print.chooser(R.ex, R.q, R.key);

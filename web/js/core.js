@@ -9,6 +9,7 @@
   DR.esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
   DR.pad = function (n) { return (n < 10 ? '0' : '') + n; };
   DR.num = function (n) { n = Math.round(Number(n || 0) * 100) / 100; return DR.bn(String(n)); };
+  DR.name = function (s) { return String(s || '').normalize('NFC').replace(/[\u200B\uFEFF]/g, '').replace(/\s+/g, ' ').trim(); };
   DR.on = function (el, ev, fn) { if (el) el.addEventListener(ev, fn); };
   DR.LBL = ['ক', 'খ', 'গ', 'ঘ'];
   DR.phone = function (s) {
@@ -17,7 +18,29 @@
     if (p.length === 10 && p[0] === '1') p = '0' + p;
     return /^01[3-9][0-9]{8}$/.test(p) ? p : '';
   };
-  DR.pinOk = function (s) { return /^[0-9]{4,6}$/.test(DR.en(s)); };
+  DR.pinOk = function (s) { return /^[0-9]{4,6}$/.test(DR.en(s)); };      // login: older 4-digit PINs still work
+  DR.pinNew = function (s) {                                             // new PIN → '' when fine, else what is wrong
+    s = DR.en(s);
+    if (!/^[0-9]{6}$/.test(s)) return 'PIN ৬ সংখ্যার হবে।';
+    return /^(\d)\1{5}$/.test(s) || '0123456789'.indexOf(s) >= 0 || '9876543210'.indexOf(s) >= 0 ? 'এই PIN সহজে অনুমান করা যায় — অন্য PIN দিন।' : '';
+  };
+  DR.img = function (u) {                          // Drive share links → direct image
+    var m = String(u).match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=)([\w-]{20,})/);
+    return m ? 'https://drive.google.com/thumbnail?id=' + m[1] + '&sz=w1200' : u;
+  };
+  // subjects of one or more results, weakest first → [{t, p (% correct), c, n, fail}]
+  DR.subjects = function (results) {
+    var by = {};
+    results.forEach(function (r) {
+      (r.secs || []).forEach(function (s) {
+        if (!s.title) return;
+        var z = by[s.title] || (by[s.title] = { t: s.title, c: 0, n: 0, fail: false });
+        z.c += s.correct; z.n += s.correct + s.wrong + (s.blank || 0); if (s.pass === false) z.fail = true;
+      });
+    });
+    return Object.keys(by).map(function (k) { var z = by[k]; z.p = z.n ? z.c / z.n * 100 : 0; return z; }).sort(function (a, b) { return a.p - b.p; });
+  };
+  DR.weak = function (results, limit) { return DR.subjects(results).filter(function (s) { return s.fail || s.p < (limit || 50); }).slice(0, 3); };
   DR.email = function (phone) { return phone + '@' + (window.DR_CONFIG.studentDomain || 'student.dreamrise.app'); };
   DR.pass = function (pin) { return 'drpin-' + DR.en(pin); };
 

@@ -10,13 +10,13 @@
 <link rel="icon" href="/img/icon-192.png">
 <link rel="apple-touch-icon" href="/img/icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Anek+Bangla:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
 <header class="top">
   <div class="in">
-    <a href="/" id="homeLink"><img src="/img/logo-dark.png" alt="DreamRise"></a>
+    <a href="/" id="homeLink"><img src="/img/mark.png" alt=""><b>DreamRise</b></a>
     <div class="ttl" id="topTitle"></div>
     <span class="who" id="who"></span>
     <button class="tbtn hide" id="logoutBtn" type="button">বের হন</button>
@@ -52,13 +52,13 @@
         <label class="f" for="lPhone">মোবাইল নম্বর (WhatsApp)</label>
         <input class="inp" id="lPhone" inputmode="tel" autocomplete="tel" placeholder="01XXXXXXXXX">
         <label class="f" for="lPin">PIN</label>
-        <input class="inp" id="lPin" type="password" inputmode="numeric" autocomplete="current-password" placeholder="৪–৬ সংখ্যার PIN">
+        <input class="inp" id="lPin" type="password" inputmode="numeric" autocomplete="current-password" placeholder="আপনার PIN">
         <div class="err" id="lErr"></div>
         <button class="btn pri full" id="lBtn" type="button" style="margin-top:14px">লগইন</button>
         <div id="setpinBox" class="hide">
           <div class="note info on">প্রথমবার ঢুকছেন, অথবা অ্যাডমিন PIN রিসেট করেছেন। অ্যাডমিনের কাছে যে নাম দিয়েছেন সেটা লিখে নতুন PIN বানান।</div>
           <label class="f" for="spName">আপনার নাম</label><input class="inp" id="spName">
-          <label class="f" for="spPin">নতুন PIN (৪–৬ সংখ্যা)</label><input class="inp" id="spPin" type="password" inputmode="numeric">
+          <label class="f" for="spPin">নতুন PIN (৬ সংখ্যা)</label><input class="inp" id="spPin" type="password" inputmode="numeric">
           <label class="f" for="spPin2">PIN আবার লিখুন</label><input class="inp" id="spPin2" type="password" inputmode="numeric">
           <div class="err" id="spErr"></div>
           <button class="btn pri full" id="spBtn" type="button" style="margin-top:14px">PIN সেট করুন</button>
@@ -70,7 +70,7 @@
         <label class="f" for="rDist">জেলা</label><input class="inp" id="rDist">
         <label class="f" for="rPhone">মোবাইল নম্বর (WhatsApp)</label><input class="inp" id="rPhone" inputmode="tel" placeholder="01XXXXXXXXX">
         <div class="row2">
-          <div><label class="f" for="rPin">PIN</label><input class="inp" id="rPin" type="password" inputmode="numeric"></div>
+          <div><label class="f" for="rPin">PIN (৬ সংখ্যা)</label><input class="inp" id="rPin" type="password" inputmode="numeric"></div>
           <div><label class="f" for="rPin2">আবার PIN</label><input class="inp" id="rPin2" type="password" inputmode="numeric"></div>
         </div>
         <div class="err" id="rErr"></div>
@@ -98,12 +98,13 @@
       <div class="chips" id="dBatches"></div>
     </div>
     <div id="dNotices"></div>
-    <div class="tabs" id="dTabs"><button type="button" data-t="exams" class="on">পরীক্ষা</button><button type="button" data-t="progress">অগ্রগতি</button></div>
+    <div class="tabs" id="dTabs"><button type="button" data-t="exams" class="on">পরীক্ষা</button><button type="button" data-t="progress">অগ্রগতি</button><button type="button" data-t="practice">ভুল অনুশীলন</button></div>
     <div id="dExams">
       <div class="secttl">চলছে ও আসন্ন</div><div id="dNow"></div>
       <div class="secttl">আগের পরীক্ষা</div><div id="dPast"></div>
     </div>
     <div id="dProgress" class="hide"></div>
+    <div id="dPractice" class="hide"></div>
   </section>
 
   <!-- ═══ exam: waiting room ═══ -->
@@ -177,10 +178,13 @@
       <h1 id="rvName">উত্তরপত্র</h1>
       <div id="rvSum"></div>
       <div class="tabs" id="rvTabs" style="margin-top:10px"><button type="button" data-f="all" class="on">সব</button><button type="button" data-f="wrong">ভুল</button><button type="button" data-f="skip">বাদ</button></div>
-      <div class="acts"><button class="btn ghost sm" id="rvPrint" type="button">🖨️ প্রিন্ট / PDF</button><a class="btn ghost sm" id="rvMerit" href="#">🏆 মেধাতালিকা</a></div>
+      <div class="acts"><button class="btn ghost sm" id="rvPrint" type="button">🖨️ প্রিন্ট / PDF</button><button class="btn pri sm" id="rvDrill" type="button">🎯 ভুলগুলো অনুশীলন</button><a class="btn ghost sm" id="rvMerit" href="#">🏆 মেধাতালিকা</a></div>
     </div>
     <div id="rvList" class="rv"></div>
   </section>
+
+  <!-- ═══ practice (wrong questions) ═══ -->
+  <section class="screen" id="s-practice"><div id="prBox" class="rv"></div></section>
 
   <!-- ═══ merit list ═══ -->
   <section class="screen" id="s-merit">
@@ -216,6 +220,7 @@
   </section>
   <section class="screen" id="s-admin"></section>
 </main>
+<p class="center small foot"><a href="#" id="aboutLink">ℹ️ About DreamRise</a></p>
 
 <div class="modal" id="modal"><div class="box" id="modalBox"></div></div>
 <div class="toast" id="toast"></div>
@@ -227,10 +232,16 @@
 <script src="/js/fb.js"></script>
 <script src="/js/core.js"></script>
 <script src="/js/scenes.js"></script>
+<script src="/js/fx.js"></script>
+<script src="/js/practice.js"></script>
 <script src="/js/student.js"></script>
 <script src="/js/exam.js"></script>
 <script src="/js/print.js"></script>
+<script src="/js/answerbook.js"></script>
 <script src="/js/admin.js"></script>
+<script src="/js/admin-results.js"></script>
+<script src="/js/admin-report.js"></script>
+<script src="/js/admin-bank.js"></script>
 <script src="/js/main.js"></script>
 </body>
 </html>

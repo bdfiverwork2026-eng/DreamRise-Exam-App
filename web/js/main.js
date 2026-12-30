@@ -13,6 +13,7 @@
     if (parts[1] === 'merit') return DR.Student.merit(slug);
     return DR.Exam.open(slug);
   };
+  DR.on(DR.$('aboutLink'), 'click', function (e) { e.preventDefault(); DR.modal('<h2>DreamRise</h2><p>Your Path to Smart Admission</p><p><a target="_blank" rel="noopener" href="https://www.facebook.com/dreamriseadmission">📘 DreamRise Facebook পেজ</a></p><p><a target="_blank" rel="noopener" href="https://www.facebook.com/muhammadibrahimsiddiknasib">👤 Developer: Muhammad Ibrahim</a></p>'); });
   function boot() {
     if (!API.init()) {
       DR.fail('সেটআপ বাকি আছে', 'config.js ফাইলে Firebase-এর তথ্য বসানো হয়নি। সেটআপ গাইডের ধাপ দেখুন।');
