@@ -441,6 +441,7 @@
     $('eRank').value = x.rankMode || 'auto'; $('eKey').value = x.keyMode || 'auto';
     function vis() { $('eBatchBox').classList.toggle('hide', $('eVis').value === 'open'); }
     $('eVis').onchange = vis; vis();
+    if (DR.settingsRows) DR.settingsRows(ed.q.length);
     $('eName').onblur = function () { if (!$('eSlug').value) $('eSlug').value = slugify(this.value); };
     $('edPrev1').onclick = function () { ed.form = readSettings(); ed.step = 1; draw(); };
     $('edNext2').onclick = function () {
