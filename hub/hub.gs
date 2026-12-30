@@ -1,5 +1,5 @@
 /**
- * DreamRise Exam App — Hub (Google Apps Script)  v1.3
+ * DreamRise Exam App — Hub (Google Apps Script)  v1.5
  * ------------------------------------------------------------------
  * The one trusted server of the app. It runs as the owner and talks to
  * Firestore and Firebase Auth with a service account, so it can do what
@@ -9,7 +9,7 @@
  * Secrets (service account key) live in Script Properties, never in code.
  * Setup: menu 🎓 DreamRise App Hub → ⚙️ প্রথম সেটআপ.
  */
-const HUB_VERSION = '1.3';
+const HUB_VERSION = '1.5';
 const PASS_PREFIX = 'drpin-';
 const STUDENT_DOMAIN = 'student.dreamrise.app';
 
@@ -101,7 +101,11 @@ function _route(action, d, idToken) {
     case 'regrade': return _withLock(() => _regrade(d.examId));
     case 'importStudents': return _import(d.rows || []);
     case 'resetPin': return _resetPin(d.uid);
-    case 'setupExam': return _setupExam(d.examId);
+    case 'setupExam': return _runSetup(d.examId, !!d.all);
+    case 'shareInfo': return _shareInfo(admin);
+    case 'setMail': return _setMail(admin, d.mail);
+    case 'share': return _withLock(() => _share(d.examId, d.mail));
+    case 'unshare': return _withLock(() => _unshare(d.examId, d.mail));
     case 'createForm': return _createForm(d.examId);
     case 'addAdmin': return _addAdmin(d);
   }
@@ -548,7 +552,6 @@ function _backup(ex, ranked, all) {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet(); if (!ss) return;
     const name = String(ex.name || ex._id).replace(/[\[\]*?:\/\\]/g, ' ').slice(0, 90);
-    const sh = ss.getSheetByName(name) || ss.insertSheet(name);
     const secNames = (ex.sections || []).length > 1 ? ex.sections.map(s => s.title || ('অংশ ' + s.n)) : [];
     const parts = _partsOf(ex);
     const head = ['মেধাক্রম', 'নাম', 'জেলা', 'মোবাইল', 'নম্বর', 'সঠিক', 'ভুল', 'বাদ', 'সময় (মি.)', 'উৎস'].concat(secNames).concat(parts.length ? ['MCQ'].concat(parts.map(p => p.t)) : []).concat(['ধরন']);
@@ -560,15 +563,25 @@ function _backup(ex, ranked, all) {
         .concat(parts.length ? [r.mcq == null ? r.score : r.mcq].concat(parts.map((_, i) => r.parts && r.parts[i] && r.parts[i].score != null ? r.parts[i].score : '')) : [])
         .concat([r.practice ? 'অনুশীলন' : rankedIds[r.uid] ? 'মেধাতালিকায়' : 'দ্বিতীয়বার']));
     });
+    const put = (book, tab) => {
+    const sh = book.getSheetByName(tab) || book.insertSheet(tab);
     sh.clear();
     sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#0f1f3d').setFontColor('#ffffff');
     if (rows.length) sh.getRange(2, 1, rows.length, head.length).setValues(rows);
     sh.setFrozenRows(1);
+    };
+    put(ss, name);
+    const priv = _fsGet('examPriv/' + ex._id);            // the exam's own sheet gets the result too
+    if (priv && priv.sheetId) put(SpreadsheetApp.openById(priv.sheetId), 'রেজাল্ট');
   } catch (e) { console.error('backup', e); }
 }
 
 // ═══════════════ scheduled job (every 5 minutes; submits also trigger grading right away) ═══════════════
 function hubJob() {
+  _job();
+  try { _setupPending(); } catch (e) { console.error('setup job', e); }
+}
+function _job() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) return;
   try {
@@ -660,13 +673,83 @@ function _openForms(list) {
   });
 }
 // question sheet + question bank + Google Form for one exam
-function _setupExam(examId) {
+// (exams.setup: want → run → ok | error; the panel shows it, hubJob picks up what the browser's call missed)
+function _runSetup(examId, all) {
+  const claim = _withLock(() => {
+    const ex = _fsGet('exams/' + examId); if (!ex) return { ok: false, message: 'পরীক্ষা পাওয়া যায়নি।' };
+    if (ex.setup === 'run' && Date.now() - (ex.setupAt || 0) < 8 * 60000) return { ok: false, message: 'এখনই বানানো হচ্ছে, ১–২ মিনিট পরে দেখুন।' };
+    _fsCommit([{ set: 'exams/' + examId, merge: true, data: { setup: 'run', setupAt: new Date(), setupTry: Number(ex.setupTry || 0) + 1 } }]);
+    return { ok: true, ex: ex };
+  });
+  if (!claim.ok) return claim;
+  let r;
+  try { r = _setupExam(examId, all || claim.ex.mkSheet !== false, all || claim.ex.mkForm !== false); }
+  catch (e) { console.error('setup', examId, e); r = { ok: false, message: String(e && e.message || e).slice(0, 200) }; }
+  if (r.ok) { try { _shareAll(examId); } catch (e) { console.error('share', examId, e); } }
+  if (!r.ok && /permission|authoriz|অনুমতি/i.test(r.message || '')) r.message = 'Hub-এর Google অনুমতি বাকি। Hub Sheet-এর মেনু থেকে "সংযোগ পরীক্ষা" চেপে Allow দিন।';
+  _fsCommit([{ set: 'exams/' + examId, merge: true, data: { setup: r.ok ? 'ok' : 'error', setupAt: new Date() } }, { set: 'examPriv/' + examId, merge: true, data: { setupMsg: r.ok ? '' : String(r.message || '') } }]);
+  return r;
+}
+// ── access for admins who are not the owner of the Hub ──
+// examPriv.share = { "someone@gmail.com": 'want' | 'ok' | error text }; only that exam's own sheet and form, never the Hub sheet
+function _cleanMail(m) { m = String(m || '').trim().toLowerCase(); return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(m) && m.indexOf('@' + STUDENT_DOMAIN) < 0 ? m : ''; }
+function _ownerMail() { try { const o = SpreadsheetApp.getActiveSpreadsheet().getOwner(); return o ? String(o.getEmail()).toLowerCase() : ''; } catch (e) { return ''; } }
+function _shareInfo(uid) {
+  const a = _fsGet('admins/' + uid) || {}, owner = _ownerMail();
+  if (!a.shareMail && owner && String(a.email || '').toLowerCase() === owner) { _fsCommit([{ set: 'admins/' + uid, merge: true, data: { shareMail: 'owner' } }]); a.shareMail = 'owner'; }
+  return { ok: true, mail: a.shareMail || '' };
+}
+function _setMail(uid, mail) {
+  const m = mail === 'owner' ? 'owner' : _cleanMail(mail); if (!m) return { ok: false, message: 'Gmail ঠিক নেই।' };
+  _fsCommit([{ set: 'admins/' + uid, merge: true, data: { shareMail: m } }]);
+  return { ok: true };
+}
+function _give(priv, mail) {
+  if (mail === _ownerMail()) return 'ok';
+  try {
+    if (priv.sheetId) SpreadsheetApp.openById(priv.sheetId).addEditor(mail);
+    if (priv.formId) FormApp.openById(priv.formId).addEditor(mail);
+    return 'ok';
+  } catch (e) { console.error('share', mail, e); return 'access দেওয়া গেল না। এটা Google অ্যাকাউন্টের ইমেইল (Gmail) কিনা দেখুন।'; }
+}
+function _shareAll(examId) {
+  const priv = _fsGet('examPriv/' + examId) || {}, s = priv.share || {}, L = Object.keys(s); if (!L.length) return;
+  L.forEach(m => { s[m] = _cleanMail(m) ? _give(priv, m) : 'ইমেইল ঠিক নেই।'; });
+  _fsCommit([{ set: 'examPriv/' + examId, merge: true, data: { share: s } }]);
+}
+function _share(examId, mail) {
+  const m = _cleanMail(mail); if (!m) return { ok: false, message: 'Gmail ঠিক নেই।' };
+  if (!_fsGet('exams/' + examId)) return { ok: false, message: 'পরীক্ষা পাওয়া যায়নি।' };
+  const priv = _fsGet('examPriv/' + examId) || {}, s = priv.share || {};
+  s[m] = priv.sheetId || priv.formId ? _give(priv, m) : 'want';        // nothing built yet: given when it is
+  _fsCommit([{ set: 'examPriv/' + examId, merge: true, data: { share: s } }]);
+  return s[m] === 'ok' || s[m] === 'want' ? { ok: true, waiting: s[m] === 'want' } : { ok: false, message: s[m] };
+}
+function _unshare(examId, mail) {
+  const m = _cleanMail(mail), priv = _fsGet('examPriv/' + examId) || {}, s = priv.share || {};
+  if (!m || !(m in s)) return { ok: false, message: 'এই ইমেইল তালিকায় নেই।' };
+  if (s[m] === 'ok' && m !== _ownerMail()) {
+    if (priv.sheetId) SpreadsheetApp.openById(priv.sheetId).removeEditor(m);
+    if (priv.formId) FormApp.openById(priv.formId).removeEditor(m);
+  }
+  delete s[m];
+  _fsCommit([{ set: 'examPriv/' + examId, merge: true, data: { share: s } }]);
+  return { ok: true };
+}
+function _setupPending() {
+  const now = Date.now(), wait = { want: 2, run: 10, error: 15 };
+  const L = _fsQuery('exams', [['setup', 'in', ['want', 'run', 'error']]]).filter(ex => ex.status === 'published' && Number(ex.setupTry || 0) < 3 && now - (ex.setupAt || 0) > wait[ex.setup] * 60000);
+  if (L.length) _runSetup(L[0]._id, false);          // one per run: it can take a minute or two
+}
+function _setupExam(examId, wantSheet, wantForm) {
   const pack = _examPack(examId);
   if (!pack) return { ok: false, message: 'পরীক্ষা পাওয়া যায়নি।' };
   const priv = _fsGet('examPriv/' + examId) || {}, title = {};
   (pack.ex.sections || []).forEach(s => { title[s.n] = s.title; });
   const rows = pack.q.map((q, i) => [i + 1, q.t || '', q.o[0] || '', q.o[1] || '', q.o[2] || '', q.o[3] || '', ['A', 'B', 'C', 'D'][pack.key.k[i]] || '', (pack.key.x || [])[i] || '', title[q.s] || '', q.s || 1, '', q.img || '']);
-  const ss = priv.sheetId ? SpreadsheetApp.openById(priv.sheetId) : SpreadsheetApp.create('DreamRise — ' + pack.ex.name);
+  let ss = null;
+  if (wantSheet) {
+  ss = priv.sheetId ? SpreadsheetApp.openById(priv.sheetId) : SpreadsheetApp.create('DreamRise — ' + pack.ex.name);
   const sh = ss.getSheetByName('Answer Setup') || ss.insertSheet('Answer Setup', 0);
   const head = ['Q.No', 'Question', 'Option A', 'Option B', 'Option C', 'Option D', 'Correct', 'Explanation', 'Subject', 'Section', '', 'Image'];
   sh.clear(); sh.getRange(1, 1, rows.length + 1, head.length).setNumberFormat('@').setValues([head].concat(rows)); sh.setFrozenRows(1);
@@ -679,12 +762,14 @@ function _setupExam(examId) {
     const all = [bh].concat(old, rows.map(r => [examId, pack.ex.name, r[8], r[0]].concat(r.slice(1, 8), [r[11]])));
     bank.clear(); bank.getRange(1, 1, all.length, bh.length).setNumberFormat('@').setValues(all); bank.setFrozenRows(1);
   } finally { lock.releaseLock(); }
+  }
+  if (!wantForm) return { ok: true, sheetUrl: ss ? ss.getUrl() : '' };
   const res = _createForm(examId), p2 = _fsGet('examPriv/' + examId) || {};
-  if (p2.formId && !p2.linked) {
+  if (ss && p2.formId && !p2.linked) {
     FormApp.openById(p2.formId).setDestination(FormApp.DestinationType.SPREADSHEET, ss.getId());
     _fsCommit([{ set: 'examPriv/' + examId, merge: true, data: { linked: true } }]);
   }
-  return res.ok || p2.formId ? { ok: true, sheetUrl: ss.getUrl(), formUrl: p2.formUrl } : res;
+  return res.ok || p2.formId ? { ok: true, sheetUrl: ss ? ss.getUrl() : '', formUrl: p2.formUrl } : res;
 }
 
 // form responses → attempts (graded by the normal pipeline)

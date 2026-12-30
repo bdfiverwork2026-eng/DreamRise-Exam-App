@@ -4,7 +4,7 @@
   'use strict';
   var DR = window.DR, $ = DR.$, esc = DR.esc, bn = DR.bn;
   var A = DR.Admin = {};
-  var D = null, ST = null, tab = 'exams', ed = null;   // ST = student list, loaded only when a tab needs it
+  var D = null, ST = null, tab = 'exams', ed = null, adm = {};   // ST = student list, loaded only when a tab needs it
   var VIS = { open: 'সবার জন্য', listed: 'ব্যাচের ড্যাশবোর্ডে + লিংকে সবাই', batch: 'শুধু ব্যাচ (লগইন লাগবে)' };
   var DEF_RULES = [
     'একবার শুরু করলে টাইমার থামবে না; সময় শেষ হলে নিজে থেকেই জমা হয়ে যাবে।',
@@ -21,7 +21,7 @@
     if (!u || u.anon) { DR.show('s-alogin'); DR.Student.showWho(); return; }
     API.get('admins/' + u.uid).then(function (ad) {
       if (!ad) { DR.show('s-alogin'); $('aErr').textContent = 'এই অ্যাকাউন্ট অ্যাডমিন নয়।'; return; }
-      DR.adminName = ad.name || u.email; DR.Student.showWho(); load();
+      DR.adminName = ad.name || u.email; adm = ad; DR.Student.showWho(); load(); if (!ad.shareMail) shareKnown().then(function (m) { if (m === 'owner' && D && tab === 'exams' && !ed && $('exNew')) exams(); });
     }).catch(function (e) { DR.fail('খোলা গেল না', DR.msg(e), A.open); });
   };
   DR.on($('aBtn'), 'click', function () {
@@ -33,8 +33,9 @@
 
   function load(keep) {
     if (!keep) DR.loading('dash', 'তথ্য আনা হচ্ছে…');
-    return Promise.all([API.query('exams', []), ST ? null : API.query('students', [['status', '==', 'pending']]), API.query('batches', []), API.query('notices', [])]).then(function (r) {
-      D = { exams: r[0], students: ST, pending: (r[1] || []).length, batches: r[2].sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); }), notices: r[3] };
+    return Promise.all([API.query('exams', []), ST ? null : API.query('students', [['status', '==', 'pending']]), API.query('batches', []), API.query('notices', []), API.query('examPriv', []).catch(function () { return []; })]).then(function (r) {
+      D = { exams: r[0], students: ST, pending: (r[1] || []).length, batches: r[2].sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); }), notices: r[3], priv: {} };
+      r[4].forEach(function (p) { D.priv[p._id] = p; });
       D.exams.sort(function (a, b) { return (b.start || 0) - (a.start || 0); });
       render();
     }).catch(function (e) { DR.fail('তথ্য আনা গেল না', DR.msg(e), function () { load(); }); });
@@ -94,9 +95,10 @@
         '<div class="chips">' + (x.status === 'published' ? '<span class="chip ok">প্রকাশিত</span>' : '<span class="chip warn">খসড়া</span>') +
         (ph === 'live' ? '<span class="chip live">চলছে</span>' : ph === 'ended' ? '<span class="chip gray">শেষ</span>' : '<span class="chip">আসন্ন</span>') +
         (x.on ? '' : '<span class="chip neg">বন্ধ</span>') +
-        '<span class="chip gray">' + esc(VIS[x.visibility] || '') + (x.visibility !== 'open' ? ': ' + esc((x.batches || []).map(bname).join(', ')) : '') + '</span>' +
+        '<span class="chip gray">' + esc(VIS[x.visibility] || '') + '</span>' +
         '<span class="chip ' + (DR.rankOpen(x) ? 'ok' : 'gray') + '">র‍্যাঙ্কিং ' + (x.rankMode === 'never' ? 'হবে না' : DR.rankOpen(x) ? 'খোলা' : 'বন্ধ') + '</span>' +
         '<span class="chip ' + (DR.keyOpen(x) ? 'ok' : 'gray') + '">উত্তরপত্র ' + (DR.keyOpen(x) ? 'খোলা' : 'বন্ধ') + '</span></div>' +
+        (x.visibility !== 'open' && (x.batches || []).length ? DR.grid(x.batches.map(bname), 6) : '') + sheetRow(x) +
         '<p class="small" style="margin:6px 0">মেধাতালিকায় <b>' + bn(st.ranked || 0) + '</b> জন · মোট জমা ' + bn(st.attempts || 0) + ' · গড় ' + DR.num(st.avg || 0) + (st.at ? ' <span class="mut">(হিসাব ' + DR.label(st.at) + ')</span>' : '') + '</p>' +
         ((x.parts || []).length ? '<p class="small" style="margin:6px 0">' + esc(x.parts.map(function (p) { return p.t; }).join(', ')) + ' নম্বর: ' + (x.partsOn ? '<b>ফলাফলে যোগ হয়েছে</b>' : 'এখনো যোগ হয়নি') + '</p>' : '') +
         (x.slug ? '<div class="linkbox"><input class="inp" readonly value="' + esc(siteLink(x.slug)) + '" onclick="this.select()"><button class="btn pri sm" type="button" data-copy="' + esc(siteLink(x.slug)) + '">📋 কপি</button></div>' : '') +
@@ -112,7 +114,44 @@
     body(h);
     $('exNew').onclick = function () { editor(null); };
   }
+  // sheet & form of an exam: direct links, or what is going on in the background
+  function sheetRow(x) {
+    var p = D.priv[x._id] || {}, st = x.setup || '', h = '';
+    if (p.sheetUrl) h += '<a class="btn ghost sm" target="_blank" rel="noopener" href="' + esc(p.sheetUrl) + '">📊 শিট খুলুন</a>';
+    if (p.formUrl) h += '<a class="btn ghost sm" target="_blank" rel="noopener" href="' + esc(p.editUrl || p.formUrl) + '">📗 ফর্ম খুলুন</a><button class="btn ghost sm" type="button" data-copy="' + esc(p.formUrl) + '">📋 ফর্ম লিংক</button>';
+    if (h && adm.shareMail !== 'owner' && !(adm.shareMail && (p.share || {})[adm.shareMail])) h += '<button class="btn ghost sm" type="button" data-ex="' + x._id + '" data-op="form">🔑 Access নিন</button>';
+    if (Object.keys(p.share || {}).some(function (m) { return p.share[m] !== 'ok' && p.share[m] !== 'want'; })) h += '<button class="btn ghost sm" type="button" data-ex="' + x._id + '" data-op="form">⚠️ access যায়নি</button>';
+    var old = x.setupAt && Date.now() - x.setupAt > 20 * 60e3;
+    if ((st === 'want' || st === 'run') && !old) h += '<span class="chip warn">⏳ শিট ও ফর্ম বানানো হচ্ছে (১–৫ মিনিট)</span><button class="btn ghost sm" type="button" data-refresh="1">🔄 দেখুন</button>';
+    else if (st === 'error' || old && st !== 'ok') h += '<span class="chip neg">⚠️ শিট/ফর্ম হয়নি' + (p.setupMsg ? ': ' + esc(p.setupMsg) : '') + '</span><button class="btn ghost sm" type="button" data-ex="' + x._id + '" data-op="form">আবার চেষ্টা</button>';
+    else if (!h && x.status === 'published') h = '<span class="mut small">শিট ও ফর্ম এখনো বানানো হয়নি</span><button class="btn ghost sm" type="button" data-ex="' + x._id + '" data-op="form">📊 এখন বানান</button>';
+    return h ? '<div class="arow shrow">' + h + '</div>' : '';
+  }
+  // Sheets and forms are created in the Hub owner's Drive. Any other admin is asked once which Gmail should get access.
+  // adm.shareMail: 'owner' | a mail | '' (not known yet)
+  function shareKnown() {
+    if (adm.shareMail) return Promise.resolve(adm.shareMail);
+    return API.hub('shareInfo', {}).then(function (r) { if (r && r.ok && r.mail) adm.shareMail = r.mail; return adm.shareMail || ''; }, function () { return ''; });
+  }
+  function shareHtml() {
+    return '<div id="shBox"' + (adm.shareMail === 'owner' ? ' class="hide"' : '') + '><label class="f" for="shMail">🔑 শিট ও ফর্মের access কোন Gmail-এ নেবেন?</label><input class="inp" id="shMail" type="email" autocomplete="email" placeholder="yourname@gmail.com" value="' + esc(adm.shareMail && adm.shareMail !== 'owner' ? adm.shareMail : '') + '">' +
+      '<div class="hint">শিট তৈরি হয় Hub-এর মালিকের Drive-এ। এই Gmail শুধু এই পরীক্ষার শিট ও ফর্ম খুলতে ও বদলাতে পারবে। শিটে পরীক্ষার্থীদের মোবাইল নম্বর থাকে, তাই ঠিক ইমেইল দিন।</div><label class="cbx"><input type="checkbox" id="shNo"> আমিই Hub-এর মালিক, লাগবে না</label></div>';
+  }
+  function shareInit() { shareKnown().then(function (m) { var b = $('shBox'); if (!b) return; if (m === 'owner') b.classList.add('hide'); else if (m && !$('shMail').value) $('shMail').value = m; }); }
+  function mailOk(m) { return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(m) ? m : ''; }
+  // → { mail } (may be '') or { err }; remembers the answer for the next exam
+  function shareGet() {
+    if (!$('shBox') || adm.shareMail === 'owner') return { mail: '' };
+    if ($('shNo').checked) { adm.shareMail = 'owner'; API.hubBeacon('setMail', { mail: 'owner' }); return { mail: '' }; }
+    var m = mailOk($('shMail').value.trim().toLowerCase());
+    if (!m) return { err: 'শিট ও ফর্মের access নেওয়ার Gmail দিন। Hub-এর মালিক হলে "লাগবে না"-তে টিক দিন।' };
+    if (m !== adm.shareMail) { adm.shareMail = m; API.hubBeacon('setMail', { mail: m }); }
+    return { mail: m };
+  }
+  function shareOp(id, mail) { var s = {}; s[mail] = 'want'; return { op: 'set', path: 'examPriv/' + id, data: { share: s }, merge: true }; }
+  function wantSetup() { return { setup: 'want', setupAt: API.now(), setupTry: 0 }; }
   DR.on($('s-admin'), 'click', function (e) {
+    if (e.target.getAttribute && e.target.getAttribute('data-refresh')) { DR.toast('দেখা হচ্ছে…'); load(true); return; }
     var t = e.target, c = t.getAttribute && t.getAttribute('data-copy');
     if (c) { DR.copy(c); return; }
     var op = t.getAttribute && t.getAttribute('data-op'), id = t.getAttribute && t.getAttribute('data-ex');
@@ -120,11 +159,35 @@
     var x = D.exams.filter(function (z) { return z._id === id; })[0];
     OPS[op] && OPS[op](x);
   });
+  function accessHtml(p) {
+    var s = (p && p.share) || {}, L = Object.keys(s).sort();
+    return '<h3>🔑 কার access আছে</h3>' + (L.length ? L.map(function (m) {
+      return '<div class="arow" style="margin-bottom:6px"><span style="flex:1;min-width:0;overflow-wrap:anywhere">' + (s[m] === 'ok' ? '✅ ' : s[m] === 'want' ? '⏳ ' : '⚠️ ') + esc(m) + (s[m] !== 'ok' ? '<br><span class="hint">' + (s[m] === 'want' ? 'শিট তৈরি হলে পাবে' : esc(s[m])) + '</span>' : '') + '</span><button class="btn ghost sm" type="button" data-unshare="' + esc(m) + '">সরান</button></div>';
+    }).join('') : '<p class="hint">এখন শুধু Hub-এর মালিক খুলতে পারেন।</p>') +
+      '<div class="arow"><input class="inp" id="acM" type="email" placeholder="যে Gmail-এ access দেবেন" aria-label="Gmail"><button class="btn ghost sm" type="button" id="acGo">+ access দিন</button></div>';
+  }
+  function hubShare(what, x, mail) {
+    API.hub(what, { examId: x._id, mail: mail }).then(function (r) {
+      if (!r || !r.ok) throw new Error((r && r.message) || '');
+      DR.toast(what === 'share' ? (r.waiting ? '✅ শিট তৈরি হলে access যাবে' : '✅ access দেওয়া হয়েছে') : '✅ access সরানো হয়েছে'); OPS.form(x); load(true).then(function () { OPS.form(x); });
+    }).catch(function (e) { var m = DR.msg(e); DR.toast('⚠️ ' + m, 5000); OPS.form(x); });
+  }
   var OPS = {
     edit: function (x) { editor(x); },
     pub: function (x) {
       if (!x.totalQ || !x.slug || !x.start) { DR.toast('আগে প্রশ্ন, ছোট নাম ও সময় দিয়ে সেভ করুন।'); return; }
-      act(function () { return API.update('exams/' + x._id, { status: 'published', updatedAt: API.now() }); })();
+      function go(mail) {
+      act(function () { var d = { status: 'published', updatedAt: API.now() }, mk = x.mkSheet !== false || x.mkForm !== false; if (mk) Object.assign(d, wantSetup());
+        var ops = [{ op: 'set', path: 'exams/' + x._id, data: d, merge: true }]; if (mk && mail) ops.push(shareOp(x._id, mail));
+        return API.batch(ops).then(function () { if (mk) API.hubBeacon('setupExam', { examId: x._id }); }); })();
+      }
+      if (x.mkSheet === false && x.mkForm === false) { go(''); return; }
+      shareKnown().then(function (m) {
+        if (m) { go(m === 'owner' ? '' : m); return; }
+        DR.modal('<h2>প্রকাশ: ' + esc(x.name) + '</h2>' + shareHtml() + '<div class="err" id="shErr"></div><div class="acts"><button class="btn pri" type="button" id="shGo">🚀 প্রকাশ করুন</button></div>', function () {
+          $('shGo').onclick = function () { var g = shareGet(); if (g.err) { $('shErr').textContent = g.err; return; } DR.closeModal(); go(g.mail); };
+        });
+      });
     },
     unpub: function (x) { DR.confirm('<h2>খসড়ায় নেবেন?</h2><p>ছাত্ররা আর পরীক্ষাটা দেখতে পাবে না।</p>', 'খসড়ায় নিন', act(function () { return API.update('exams/' + x._id, { status: 'draft' }); })); },
     onoff: function (x) { act(function () { return API.update('exams/' + x._id, { on: !x.on }); })(); },
@@ -155,16 +218,24 @@
     form: function (x) {
       API.get('examPriv/' + x._id).then(function (p) {
         var has = p && p.formUrl;
-        DR.modal('<h2>Google Form লিংক</h2><p class="hint">বড় ইভেন্টে অ্যাপ ছাড়া শুধু লিংক দিতে চাইলে। ফর্মের জমাও একই মেধাতালিকায় আসবে (কয়েক মিনিট পরপর)। ফর্মে টাইমার বা উত্তর লক থাকে না।</p>' +
+        DR.modal('<h2>শিট ও Google Form</h2><p class="hint">বড় ইভেন্টে অ্যাপ ছাড়া শুধু লিংক দিতে চাইলে। ফর্মের জমাও একই মেধাতালিকায় আসবে (কয়েক মিনিট পরপর)। ফর্মে টাইমার বা উত্তর লক থাকে না।</p>' +
           (p && p.sheetUrl ? '<p>📗 <a target="_blank" rel="noopener" href="' + esc(p.sheetUrl) + '">প্রশ্ন ও রেসপন্স শিট খুলুন</a></p>' : '') +
           (has ? '<div class="linkbox"><input class="inp" readonly value="' + esc(p.formUrl) + '"><button class="btn pri sm" type="button" data-copy="' + esc(p.formUrl) + '">📋</button></div><p class="small">সম্পাদনা: <a target="_blank" rel="noopener" href="' + esc(p.editUrl) + '">ফর্ম খুলুন</a></p>' : '') +
-          '<div class="err" id="fmE"></div><div class="acts"><button class="btn pri" id="fmGo" type="button">' + (has ? '🔁 আবার সেটআপ' : '📗 শিট ও ফর্ম সেটআপ') + '</button></div>', function (box) {
-            box.addEventListener('click', function (e) { var c = e.target.getAttribute('data-copy'); if (c) DR.copy(c); });
+          accessHtml(p) + '<div class="err" id="fmE"></div><div class="acts"><button class="btn pri" id="fmGo" type="button">' + (has ? '🔁 আবার সেটআপ' : '📗 শিট ও ফর্ম সেটআপ') + '</button></div>', function (box) {
+            box.onclick = function (e) {
+              var c = e.target.getAttribute('data-copy'), u = e.target.getAttribute('data-unshare'); if (c) DR.copy(c);
+              if (u) { e.target.disabled = true; hubShare('unshare', x, u); }
+            };
+            shareKnown().then(function (m) { if (m && m !== 'owner' && $('acM') && !$('acM').value && !((p || {}).share || {})[m]) $('acM').value = m; });
+            $('acGo').onclick = function () {
+              var m = mailOk($('acM').value.trim().toLowerCase()); if (!m) { $('fmE').textContent = 'Gmail ঠিক করে লিখুন।'; return; }
+              this.disabled = true; this.textContent = 'দেওয়া হচ্ছে…'; hubShare('share', x, m);
+            };
             $('fmGo').onclick = function () {
               var b = this; b.disabled = true; b.textContent = 'বানানো হচ্ছে… (১–২ মিনিট)';
-              API.hub('setupExam', { examId: x._id }).then(function (r) {
+              API.hub('setupExam', { examId: x._id, all: true }).then(function (r) {
                 if (!r.ok) throw new Error(r.message);
-                DR.closeModal(); OPS.form(x);
+                DR.closeModal(); OPS.form(x); load(true).then(function () { OPS.form(x); });
               }).catch(function (e) { b.disabled = false; b.textContent = 'আবার চেষ্টা'; $('fmE').textContent = DR.msg(e); });
             };
           });
@@ -449,16 +520,21 @@
       esc(VIS[f.visibility]) + (f.batches.length ? ': ' + esc(f.batches.map(bname).join(', ')) : '') + '<br>লিংক: <b>' + esc(siteLink(f.slug)) + '</b></div>' +
       (iss.length ? '<div class="note warn on">⚠️ ' + bn(iss.length) + 'টি প্রশ্নে সমস্যা আছে — খসড়া রাখা যাবে, প্রকাশ করা যাবে না।</div>' : '') +
       (ed.x && ed.x.status === 'published' ? '<div class="note warn on">পরীক্ষাটি প্রকাশিত। কেউ জমা দিয়ে থাকলে সেভের পর "🔁 আবার হিসাব" চাপুন।</div>' : '') +
+      '<h3>প্রকাশের সাথে ব্যাকগ্রাউন্ডে</h3><label class="cbx"><input type="checkbox" id="mkS"' + ((ed.x || {}).mkSheet === false ? '' : ' checked') + '> 📊 প্রশ্ন ও রেজাল্ট শিট</label><label class="cbx"><input type="checkbox" id="mkF"' + ((ed.x || {}).mkForm === false ? '' : ' checked') + '> 📗 Google Form (শিটের সাথে যুক্ত)</label><div class="hint">পাতা বন্ধ করলেও তৈরি হবে। হয়ে গেলে পরীক্ষার কার্ডে "শিট খুলুন" ও "ফর্ম খুলুন" আসবে।</div>' + shareHtml() +
       '<div class="err" id="pErr2"></div><div class="acts"><button class="btn ghost" id="edPrev2" type="button">← সেটিংস</button><button class="btn" id="edDraft" type="button">💾 খসড়া হিসেবে সেভ</button>' +
       '<button class="btn pri" id="edPub" type="button"' + (iss.length ? ' disabled' : '') + '>🚀 সেভ ও প্রকাশ</button></div>';
     $('edBody').innerHTML = h;
+    shareInit();
+    function shVis() { $('shBox').classList.toggle('hide', adm.shareMail === 'owner' || !($('mkS').checked || $('mkF').checked)); }
+    $('mkS').onchange = $('mkF').onchange = shVis;
     $('edPrev2').onclick = function () { ed.step = 2; draw(); };
     $('edDraft').onclick = function () { save(false); };
     $('edPub').onclick = function () { save(true); };
   }
   function save(publish) {
-    var f = ed.form, id = ed.id;
+    var f = ed.form, id = ed.id, mkS = $('mkS').checked, mkF = $('mkF').checked, mk = publish && (mkS || mkF);
     $('pErr2').textContent = '';
+    var sh = mk ? shareGet() : { mail: '' }; if (sh.err) { $('pErr2').textContent = sh.err; return; }
     $('edBody').insertAdjacentHTML('beforeend', '<div id="edSaving">' + DR.scene('save', 'সেভ হচ্ছে…') + '</div>');
     API.get('slugs/' + f.slug).then(function (s) {
       if (s && s.examId !== id) throw new Error('"' + f.slug + '" নামটা অন্য পরীক্ষায় আছে — অন্য নাম দিন।');
@@ -473,6 +549,7 @@
         sections: ed.sections.map(function (s) { return { n: s.n, title: s.title, pass: s.pass || 0, count: ed.q.filter(function (z) { return z.s === s.n; }).length }; }),
         status: publish ? 'published' : (ed.x ? ed.x.status : 'draft'), updatedAt: API.now()
       };
+      exam.mkSheet = mkS; exam.mkForm = mkF; if (mk) Object.assign(exam, wantSetup());
       if (!ed.x) { exam.createdAt = API.now(); exam.on = true; exam.rankPub = ''; exam.keyPub = ''; exam.stats = {}; }
       var ops = [
         { op: 'set', path: 'exams/' + id, data: exam, merge: true },
@@ -480,10 +557,11 @@
         { op: 'set', path: 'examKey/' + id, data: { k: ed.q.map(function (z) { return z.k; }), x: ed.q.map(function (z) { return z.x || ''; }), updatedAt: API.now() } },
         { op: 'set', path: 'slugs/' + f.slug, data: { examId: id } }
       ];
+      if (sh.mail) ops.push(shareOp(id, sh.mail));
       if (ed.x && ed.x.slug && ed.x.slug !== f.slug) ops.push({ op: 'delete', path: 'slugs/' + ed.x.slug });
       return API.batch(ops);
     }).then(function () {
-      if (publish) API.hubBeacon('setupExam', { examId: id });
+      if (mk) API.hubBeacon('setupExam', { examId: id });
       DR.toast(publish ? '🚀 প্রকাশ হয়েছে' : '💾 সেভ হয়েছে');
       ed = null; tab = 'exams'; return load(true);
     }).catch(function (e) { var s = $('edSaving'); if (s) s.remove(); $('pErr2').textContent = DR.msg(e); });
@@ -520,7 +598,7 @@
     var L = filtered(), S = { active: 'সক্রিয়', pending: 'অপেক্ষায়', blocked: 'বন্ধ' };
     $('sList').innerHTML = '<p class="mut small">' + bn(L.length) + ' জন · সারিতে চাপলে সম্পাদনা</p><div class="tblw"><table class="tbl"><tr><th>নাম</th><th>মোবাইল</th><th>জেলা</th><th>ব্যাচ</th><th>অবস্থা</th><th></th></tr>' +
       L.slice(0, 600).map(function (s) {
-        return '<tr class="click" data-uid="' + s._id + '"><td>' + esc(s.name) + (s.pinSet === false ? ' <span class="pill pending">PIN নেই</span>' : '') + '</td><td>' + esc(s.phone) + '</td><td>' + esc(s.district || '') + '</td><td>' + esc((s.batches || []).map(bname).join(', ')) + '</td>' +
+        return '<tr class="click" data-uid="' + s._id + '"><td>' + esc(s.name) + (s.pinSet === false ? ' <span class="pill pending">PIN নেই</span>' : '') + '</td><td>' + esc(s.phone) + '</td><td>' + esc(s.district || '') + '</td><td>' + ((s.batches || []).length ? DR.grid(s.batches.map(bname), 4) : '') + '</td>' +
           '<td><span class="pill ' + s.status + '">' + (S[s.status] || s.status) + '</span></td><td>' + (s.status === 'pending' ? '<button class="btn ok sm" type="button" data-approve="' + s._id + '">অনুমোদন</button>' : '') + '</td></tr>';
       }).join('') + '</table></div>';
   }
@@ -624,7 +702,7 @@
       '<div class="err" id="adErr"></div><div class="acts"><button class="btn pri" id="adGo" type="button">যোগ করুন</button></div></div>' +
       '<div class="card"><h2>অ্যাপ</h2><p class="small">Android অ্যাপ (APK) GitHub থেকে বানানো হয়। ফোনে ইনস্টল না করেও এই সাইটটা হোমস্ক্রিনে যোগ করা যায় — ব্রাউজারের মেনু → "Add to Home screen"।</p></div>');
     API.hub('ping', {}).then(function (r) {
-      $('setHub').innerHTML = (r && r.ok && !(parseFloat(r.version) >= 1.3) ? '<div class="note warn on">⚠️ Hub পুরোনো (v' + esc(r.version) + ')। নতুন hub.gs পেস্ট করে Deploy → Manage deployments → New version দিন, নইলে লিখিত নম্বর ও একই নম্বরে আবার দেওয়া পরীক্ষার হিসাব চলবে না।</div>' : '') + (r && r.ok ? '<div class="note info on">✅ Hub চালু আছে (v' + esc(r.version) + ') · প্রজেক্ট ' + esc(r.project || '') + ' · শেষ স্বয়ংক্রিয় কাজ: ' + (r.lastJob ? DR.label(r.lastJob) : 'এখনো চলেনি') + '</div>'
+      $('setHub').innerHTML = (r && r.ok && !(parseFloat(r.version) >= 1.5) ? '<div class="note warn on">⚠️ Hub পুরোনো (v' + esc(r.version) + ')। নতুন hub.gs পেস্ট করে Deploy → Manage deployments → New version দিন, নইলে শিট, ফর্ম ও নম্বরের নতুন কাজগুলো চলবে না।</div>' : '') + (r && r.ok ? '<div class="note info on">✅ Hub চালু আছে (v' + esc(r.version) + ') · প্রজেক্ট ' + esc(r.project || '') + ' · শেষ স্বয়ংক্রিয় কাজ: ' + (r.lastJob ? DR.label(r.lastJob) : 'এখনো চলেনি') + '</div>'
         : '<div class="note warn on">⚠️ Hub উত্তর দিল, কিন্তু ঠিকমতো সেটআপ হয়নি: ' + esc((r && r.message) || '') + '</div>');
     }, function (e) { $('setHub').innerHTML = '<div class="note warn on">⚠️ Hub-এ পৌঁছানো গেল না: ' + esc(DR.msg(e)) + '</div>'; });
     $('adGo').onclick = function () {

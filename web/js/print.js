@@ -95,6 +95,7 @@
       rows.map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + esc(c) + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>';
     run(area);
   };
+  P.image = function (src) { var a = ensure(); a.className = ''; a.innerHTML = '<img src="' + src + '" alt="" style="width:100%;display:block">'; run(a); };
   P.csv = function (name, head, rows) {
     var q = function (v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     var text = '\ufeff' + [head].concat(rows).map(function (r) { return r.map(q).join(','); }).join('\n');

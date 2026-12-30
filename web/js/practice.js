@@ -74,7 +74,14 @@
   }
   function panel() {
     var ok = learned(), done = pool.filter(function (z) { return ok[z.key]; }).length, subs = {};
-    if (!pool.length) { $('dPractice').innerHTML = '<div class="card empty">এখনো অনুশীলনের মতো কোনো ভুল প্রশ্ন নেই। পরীক্ষার উত্তরপত্র খুললে তোমার ভুল আর বাদ দেওয়া প্রশ্নগুলো এখানে আসবে।</div>'; return; }
+    // sat, but the answer sheet is still closed: say when its questions will come
+    var lock = dash.exams.filter(function (x) { var a = dash.att[x._id]; return a && a.status === 'submitted' && !DR.keyOpen(x); });
+    var soon = lock.length ? '<div class="card"><h2>🔒 শীঘ্রই আসবে</h2>' + lock.map(function (x) { return '<div class="small">• <b>' + esc(x.name) + '</b> — ' + (x.keyMode === 'auto' && x.keyPub !== '0' ? DR.label(x.end) + '-এ পরীক্ষা শেষ হলে' : 'অ্যাডমিন উত্তরপত্র খুললে') + '</div>'; }).join('') + '<p class="hint">পরীক্ষা চলা অবস্থায় সঠিক উত্তর দেখানো হয় না, তাই ভুল প্রশ্নগুলো তখন আসে।</p></div>' : '';
+    if (!pool.length) {
+      var sat = Object.keys(dash.att).length;
+      $('dPractice').innerHTML = soon || '<div class="card empty">' + (sat ? 'দারুণ! যে পরীক্ষাগুলো দিয়েছ তাতে অনুশীলনের মতো কোনো ভুল নেই।' : 'তুমি এখনো কোনো পরীক্ষা দাওনি। পরীক্ষা দেওয়ার পর উত্তরপত্র খুললে তোমার ভুল আর বাদ দেওয়া প্রশ্নগুলো এখানে আসবে।<br><br><span class="small">লগইন ছাড়া দিয়ে থাকলে সেখানে <b>' + esc(DR.me.phone) + '</b> নম্বরটাই দিতে হবে।</span>') + '</div>';
+      return;
+    }
     pool.forEach(function (z) { if (z.sub) subs[z.sub] = (subs[z.sub] || 0) + (ok[z.key] ? 0 : 1); });
     if (F.sub && !(F.sub in subs)) F.sub = '';
     function opt(v, t, cur) { return '<option value="' + esc(v) + '"' + (v === cur ? ' selected' : '') + '>' + esc(t) + '</option>'; }
@@ -84,7 +91,7 @@
       '<div class="row2"><div><label class="f" for="prKind">কোনগুলো</label><select class="inp" id="prKind">' + opt('all', 'ভুল ও বাদ', F.kind) + opt('wrong', 'শুধু ভুল', F.kind) + opt('blank', 'শুধু বাদ', F.kind) + '</select></div>' +
       '<div><label class="f" for="prN">কয়টা</label><select class="inp" id="prN">' + opt('10', '১০টি', F.n) + opt('20', '২০টি', F.n) + opt('50', '৫০টি', F.n) + opt('0', 'সব', F.n) + '</select></div></div>' +
       '<label class="cbx" style="margin-top:10px"><input type="checkbox" id="prAgain"' + (F.again ? ' checked' : '') + '> শেখা হয়ে গেছে এমনগুলোও দাও</label>' +
-      '<button class="btn pri full" type="button" id="prStart" style="margin-top:12px"></button></div>';
+      '<button class="btn pri full" type="button" id="prStart" style="margin-top:12px"></button></div>' + soon;
     function read() {
       if ($('prSub')) F.sub = $('prSub').value;
       F.kind = $('prKind').value; F.n = $('prN').value; F.again = $('prAgain').checked;

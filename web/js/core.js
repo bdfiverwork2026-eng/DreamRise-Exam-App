@@ -28,6 +28,12 @@
     var m = String(u).match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=)([\w-]{20,})/);
     return m ? 'https://drive.google.com/thumbnail?id=' + m[1] + '&sz=w1200' : u;
   };
+  // names in small numbered columns (batches / courses)
+  DR.grid = function (names, max) {
+    function li(a, from) { return '<ol class="cgrid" start="' + from + '">' + a.map(function (n, i) { return '<li><i>' + DR.bn(from + i) + '.</i> ' + DR.esc(n) + '</li>'; }).join('') + '</ol>'; }
+    max = max || 6;
+    return names.length <= max ? li(names, 1) : li(names.slice(0, max), 1) + '<details class="cmore"><summary>আরও ' + DR.bn(names.length - max) + 'টি</summary>' + li(names.slice(max), max + 1) + '</details>';
+  };
   // subjects of one or more results, weakest first → [{t, p (% correct), c, n, fail}]
   DR.subjects = function (results) {
     var by = {};

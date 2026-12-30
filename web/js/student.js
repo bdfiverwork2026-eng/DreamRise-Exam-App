@@ -3,7 +3,7 @@
   'use strict';
   var DR = window.DR, $ = DR.$, esc = DR.esc, bn = DR.bn;
   var S = DR.Student = {};
-  var dash = null, cdTimer = null;
+  var dash = null, dashAt = 0, cdTimer = null;
 
   // ───────── who am I ─────────
   // resolves to { kind: 'none'|'anon'|'admin'|'student', student, admin }
@@ -141,10 +141,11 @@
       r[2].forEach(function (x) { if (x.uid === me.uid && x.status === 'active' && !res[x.examId]) att[x.examId] = x; });
       var mine = me.batches || [];
       var exams = r[0].filter(function (x) {
-        if (x.visibility === 'open') return x.on || res[x._id] || att[x._id];
-        return mine.some(function (b) { return (x.batches || []).indexOf(b) >= 0; }) && (x.on || res[x._id] || att[x._id]);
+        if (res[x._id] || att[x._id]) return true;                  // whatever I sat stays, also from another batch's link
+        return x.on && (x.visibility === 'open' || mine.some(function (b) { return (x.batches || []).indexOf(b) >= 0; }));
       });
       var notices = r[4].filter(function (n) { return !n.batches || !n.batches.length || n.batches.some(function (b) { return mine.indexOf(b) >= 0; }); });
+      dashAt = Date.now();
       dash = { exams: exams, res: res, att: att, batchName: batchName, notices: notices, mine: mine };
       render();
       DR.Practice.tab(dash);
@@ -155,7 +156,7 @@
     var me = DR.me;
     $('dHello').textContent = 'স্বাগতম, ' + me.name;
     $('dSub').textContent = (me.district || '') + ' · ' + me.phone;
-    $('dBatches').innerHTML = dash.mine.map(function (b) { return '<span class="chip">' + esc(dash.batchName[b] || b) + '</span>'; }).join('') + (dash.mine.length ? '<span class="chip">মোট ' + bn(dash.mine.length) + 'টি ব্যাচ</span>' : '') || '<span class="chip">এখনো কোনো ব্যাচে যুক্ত নন</span>';
+    $('dBatches').innerHTML = dash.mine.length ? DR.grid(dash.mine.map(function (b) { return dash.batchName[b] || b; })) : '<div class="small mut">এখনো কোনো ব্যাচে যুক্ত নন</div>';
     $('dNotices').innerHTML = dash.notices.map(function (n) { return '<div class="notice">📢 ' + esc(n.text) + '<small>' + DR.label(n.at) + '</small></div>'; }).join('');
     var now = [], past = [];
     dash.exams.forEach(function (x) { (DR.phase(x) === 'ended' ? past : now).push(x); });
@@ -221,6 +222,7 @@
       h += '<div class="tblw"><table class="tbl"><tr><th>অংশ</th><th>নম্বর</th><th>সঠিক</th><th>ভুল</th></tr>' +
         r.secs.map(function (s) { return '<tr><td>' + esc(s.title || ('অংশ ' + bn(s.n))) + (s.pass === false ? ' ❌' : s.pass ? ' ✅' : '') + '</td><td>' + DR.num(s.score) + '</td><td>' + bn(s.correct) + '</td><td>' + bn(s.wrong) + '</td></tr>'; }).join('') + '</table></div>';
     }
+    if (!r.repeat) h += DR.Sheet.buttons(x, r);
     return h;
   }
   S.resultHtml = resultHtml;
@@ -244,31 +246,36 @@
     $('dExams').classList.toggle('hide', t !== 'exams');
     $('dProgress').classList.toggle('hide', t !== 'progress');
     $('dPractice').classList.toggle('hide', t !== 'practice');
-    if (t === 'practice') DR.Practice.load();
+    if (Date.now() - dashAt > 45e3) S.dashboard();          // fresh marks each time a tab is opened
+    else if (t === 'practice') DR.Practice.load();
   });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && DR.screen === 's-dash' && DR.me && Date.now() - dashAt > 120e3) S.dashboard(); });
 
   // ───────── progress ─────────
+  // every exam I sat shows here at once; averages use only the real (ranked) tries
   function progress(past) {
-    var done = past.filter(function (x) { var r = dash.res[x._id]; return r && !r.practice; }).sort(function (a, b) { return a.end - b.end; });
+    var all = dash.exams.filter(function (x) { return dash.res[x._id]; }).sort(function (a, b) { return a.end - b.end; });
+    var done = all.filter(function (x) { return !dash.res[x._id].practice; });
+    var wait = dash.exams.filter(function (x) { var a = dash.att[x._id]; return a && a.status === 'submitted' && !dash.res[x._id]; });
     var missed = past.filter(function (x) { return !dash.res[x._id] && !dash.att[x._id]; });
     var pcts = done.map(function (x) { var r = dash.res[x._id]; return r.fullMarks ? Math.max(0, r.score / r.fullMarks * 100) : 0; });
     var avg = pcts.length ? pcts.reduce(function (a, b) { return a + b; }, 0) / pcts.length : 0;
     var best = pcts.length ? Math.max.apply(null, pcts) : 0;
-    var h = '<div class="stats"><div class="stat"><b>' + bn(done.length) + '</b><span>পরীক্ষা দিয়েছ</span></div><div class="stat"><b>' + DR.num(avg) + '%</b><span>গড়</span></div><div class="stat"><b>' + DR.num(best) + '%</b><span>সর্বোচ্চ</span></div></div>';
+    var h = '<div class="stats"><div class="stat"><b>' + bn(done.length) + '</b><span>পরীক্ষা দিয়েছ</span></div><div class="stat"><b>' + (pcts.length ? DR.num(avg) + '%' : '—') + '</b><span>গড়</span></div><div class="stat"><b>' + (pcts.length ? DR.num(best) + '%' : '—') + '</b><span>সর্বোচ্চ</span></div></div>';
+    if (wait.length) h += '<div class="note info on">⏳ ' + esc(wait.map(function (x) { return x.name; }).join(', ')) + ' — নম্বর হিসাব হচ্ছে, কয়েক মিনিট পর আবার দেখো।</div>';
     if (pcts.length >= 2) h += '<div class="card"><h2>নম্বরের ধারা (%)</h2>' + DR.Fx.lines(done.map(function (x, i) {
       var full = dash.res[x._id].fullMarks, st = x.stats || {};
       return { name: x.name, me: pcts[i], avg: DR.rankOpen(x) && x.rankMode !== 'never' && st.ranked && full ? Math.max(0, st.avg / full * 100) : null };
     })) + '</div>';
-    var sb = {}; done.forEach(function (x) { (dash.res[x._id].secs || []).forEach(function (s) { if (!s.title) return; var t = sb[s.title] || (sb[s.title] = { c: 0, w: 0, b: 0 }); t.c += s.correct; t.w += s.wrong; t.b += s.blank || 0; }); });
-    var sl = Object.keys(sb).map(function (k) { var t = sb[k], n = t.c + t.w + t.b; return { k: k, t: t, p: n ? t.c / n * 100 : 0 }; }).sort(function (a, b) { return a.p - b.p; });
-    if (sl.length) h += '<div class="card"><h2>সাবজেক্ট অনুযায়ী (দুর্বলটা আগে)</h2>' + sl.map(function (z) { return '<div class="small"><b>' + esc(z.k) + '</b> · ' + DR.num(z.p) + '% · সঠিক ' + bn(z.t.c) + ' · ভুল ' + bn(z.t.w) + ' · বাদ ' + bn(z.t.b) + '</div><div class="bar"><i style="width:' + z.p + '%"></i></div>'; }).join('') + '</div>';
-    if (done.length) {
+    var subs = DR.subjects((done.length ? done : all).map(function (x) { return dash.res[x._id]; }));
+    if (subs.length) h += '<div class="card"><h2>সাবজেক্ট অনুযায়ী (দুর্বলটা আগে)</h2>' + DR.Fx.bars(subs.map(function (z) { return { t: z.t, p: z.p, note: 'সঠিক ' + bn(z.c) + '/' + bn(z.n) }; })) + '</div>';
+    if (all.length) {
       h += '<div class="card"><h2>পরীক্ষা অনুযায়ী</h2><div class="tblw"><table class="tbl"><tr><th>পরীক্ষা</th><th>নম্বর</th><th>%</th><th>মেধাক্রম</th></tr>' +
-        done.slice().reverse().map(function (x) {
-          var r = dash.res[x._id];
-          return '<tr><td>' + esc(x.name) + '<br><span class="mut small">' + DR.dateOnly(x.end) + '</span></td><td>' + DR.num(r.score) + '/' + DR.num(r.fullMarks) + '</td><td>' + DR.num(r.fullMarks ? r.score / r.fullMarks * 100 : 0) + '</td><td data-rk="' + x._id + '">—</td></tr>';
+        all.slice().reverse().map(function (x) {
+          var r = dash.res[x._id], rk = r.practice ? '<span class="chip gray">অনুশীলন</span>' : x.rankMode === 'never' ? '—' : DR.rankOpen(x) ? '—' : '<span class="mut small">' + (x.rankMode === 'auto' && x.rankPub !== '0' ? DR.label(x.end) + '-এ' : 'প্রকাশ হলে') + '</span>';
+          return '<tr><td>' + esc(x.name) + '<br><span class="mut small">' + DR.dateOnly(x.end) + '</span></td><td>' + DR.num(r.score) + '/' + DR.num(r.fullMarks) + '</td><td>' + DR.num(r.fullMarks ? r.score / r.fullMarks * 100 : 0) + '</td><td data-rk="' + x._id + '">' + rk + '</td></tr>';
         }).join('') + '</table></div></div>';
-    } else h += '<div class="card empty">এখনো কোনো পরীক্ষার ফল নেই।</div>';
+    } else if (!wait.length) h += '<div class="card empty">এখনো কোনো পরীক্ষার ফল নেই। একটা পরীক্ষা দিলেই এখানে নম্বর, সাবজেক্ট আর উন্নতির হিসাব আসবে।<br><br><span class="small">লগইন ছাড়া দিয়ে থাকলে সেখানে <b>' + esc(DR.me.phone) + '</b> নম্বরটাই দিতে হবে, নইলে এখানে যোগ হবে না।</span></div>';
     if (missed.length) h += '<div class="card"><h2>যে পরীক্ষাগুলো দাওনি</h2>' + missed.map(function (x) { return '<div class="small">• ' + esc(x.name) + ' <span class="mut">(' + DR.dateOnly(x.end) + ')</span></div>'; }).join('') + '</div>';
     $('dProgress').innerHTML = h;
     done.forEach(function (x) {
@@ -277,6 +284,7 @@
       });
     });
   }
+
   // ───────── public result search ─────────
   S.portal = function () {
     DR.setTitle('রেজাল্ট');
@@ -316,7 +324,7 @@
       $('mName').textContent = x.name + ' — মেধাতালিকা';
       if (!rk || !rk.list) {
         $('mSub').textContent = x.rankMode === 'never' ? 'এই পরীক্ষার মেধাতালিকা প্রকাশ হবে না।' : 'মেধাতালিকা এখনো প্রকাশ হয়নি' + (x.rankMode === 'auto' ? ' — প্রকাশ হবে ' + DR.label(x.end) + '-এ।' : '।');
-        $('mTbl').innerHTML = ''; DR.show('s-merit'); return;
+        $('mTbl').innerHTML = ''; $('mPdf').classList.add('hide'); DR.show('s-merit'); return;
       }
       $('mSub').textContent = 'মোট ' + bn(rk.list.length) + ' জন · পূর্ণমান ' + DR.num(rk.fullMarks);
       var myPhone = DR.me && DR.me.phone;
@@ -329,6 +337,8 @@
           return '<tr' + (isMe(p) ? ' class="me"' : '') + '><td>' + (p.r <= 3 ? DR.Fx.medal(p.r) : bn(p.r)) + '</td><td>' + esc(p.n) + '</td><td>' + esc(p.d) + '</td><td>' + DR.num(p.s) + '</td></tr>';
         }).join('');
       }
+      $('mPdf').classList.remove('hide');
+      $('mPdf').onclick = function () { DR.Print.table(x.name + ' — মেধাতালিকা', DR.dateOnly(x.start) + ' · মোট ' + bn(rk.list.length) + ' জন · পূর্ণমান ' + DR.num(rk.fullMarks), ['মেধাক্রম', 'নাম', 'জেলা', 'নম্বর'], rk.list.map(function (p) { return [bn(p.r), p.n, p.d, DR.num(p.s)]; })); };
       draw(''); $('mSearch').oninput = function () { draw(this.value); };
       DR.show('s-merit');
       var top = rk.list.filter(isMe)[0]; if (top) DR.Fx.celebrate(x, { rank: top.r });
