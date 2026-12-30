@@ -211,6 +211,7 @@
       (r.pass === true || r.pass === false ? '<div class="chips" style="justify-content:center"><span class="chip ' + (r.pass ? 'ok' : 'neg') + '">' + (r.pass ? 'পাস' : 'ফেল') + '</span></div>' : '') + '</div>' +
       '<div class="breakdown"><div><b>' + bn(r.correct) + '</b>সঠিক</div><div><b>' + bn(r.wrong) + '</b>ভুল</div><div><b>' + bn(r.blank) + '</b>উত্তর দেয়নি</div></div>';
     if (open && r.rank) h += '<p class="center">' + DR.Fx.medal(r.rank) + 'মেধাক্রম <b>' + bn(r.rank) + '</b> / ' + bn(r.outOf) + (r.percentile != null ? ' · তোমার চেয়ে কম পেয়েছে ' + DR.num(r.percentile) + '%' : '') + '</p>';
+    else if (open && r.pass === false && !r.practice) h += '<p class="center mut small">পাস না হওয়ায় কোনো মেধাক্রম নেই।</p>';
     else if (!r.practice && x.rankMode !== 'never') h += '<p class="center mut small">মেধাক্রম প্রকাশ হবে ' + (x.rankMode === 'auto' ? DR.label(x.end) + '-এ' : 'অ্যাডমিন প্রকাশ করলে') + '।</p>';
     if (r.repeat) h += '<p class="center mut small">এই নম্বরে আগেই পরীক্ষা দেওয়া হয়েছে। এবারেরটা সেভ হয়নি, মেধাতালিকা আর ড্যাশবোর্ডে প্রথমবারেরটাই থাকবে।</p>';
     else if (r.practice) h += '<p class="center mut small">সময়ের পরে দেওয়া — অনুশীলন হিসেবে, মেধাতালিকায় নেই।</p>';
@@ -334,11 +335,11 @@
         $('mTbl').innerHTML = '<tr><th>#</th><th>নাম</th><th>জেলা</th><th>নম্বর</th></tr>' + rk.list.filter(function (p) {
           return !q || (p.n + ' ' + p.d).toLowerCase().indexOf(q) >= 0;
         }).slice(0, 1000).map(function (p) {
-          return '<tr' + (isMe(p) ? ' class="me"' : '') + '><td>' + (p.r <= 3 ? DR.Fx.medal(p.r) : bn(p.r)) + '</td><td>' + esc(p.n) + '</td><td>' + esc(p.d) + '</td><td>' + DR.num(p.s) + '</td></tr>';
+          return '<tr' + (isMe(p) ? ' class="me"' : '') + '><td>' + (!p.r ? '' : p.r <= 3 ? DR.Fx.medal(p.r) : bn(p.r)) + '</td><td>' + esc(p.n) + '</td><td>' + esc(p.d) + '</td><td>' + DR.num(p.s) + '</td></tr>';
         }).join('');
       }
       $('mPdf').classList.remove('hide');
-      $('mPdf').onclick = function () { DR.Print.table(x.name + ' — মেধাতালিকা', DR.dateOnly(x.start) + ' · মোট ' + bn(rk.list.length) + ' জন · পূর্ণমান ' + DR.num(rk.fullMarks), ['মেধাক্রম', 'নাম', 'জেলা', 'নম্বর'], rk.list.map(function (p) { return [bn(p.r), p.n, p.d, DR.num(p.s)]; })); };
+      $('mPdf').onclick = function () { DR.Print.table(x.name + ' — মেধাতালিকা', DR.dateOnly(x.start) + ' · মোট ' + bn(rk.list.length) + ' জন · পূর্ণমান ' + DR.num(rk.fullMarks), ['মেধাক্রম', 'নাম', 'জেলা', 'নম্বর'], rk.list.map(function (p) { return [p.r ? bn(p.r) : '', p.n, p.d, DR.num(p.s)]; })); };
       draw(''); $('mSearch').oninput = function () { draw(this.value); };
       DR.show('s-merit');
       var top = rk.list.filter(isMe)[0]; if (top) DR.Fx.celebrate(x, { rank: top.r });

@@ -163,9 +163,10 @@
     });
     var list = Object.keys(first).map(function (k) { return first[k]; });
     list.sort(function (a, b) {
+      var f = (a.pass === false) - (b.pass === false); if (f) return f;   // failed go last, without a position
       return b.score - a.score || ((a.durMin == null ? 1e9 : a.durMin) - (b.durMin == null ? 1e9 : b.durMin)) || (a.submittedAt || 0) - (b.submittedAt || 0);
     });
-    list.forEach(function (r, i) { r._rank = i + 1; });
+    list.forEach(function (r, i) { r._listed = true; r._rank = r.pass === false ? null : i + 1; });
     return list;
   };
   DR.phase = function (x) { var n = DR.nowS(); return n < x.start ? 'upcoming' : n <= x.end ? 'live' : 'ended'; };

@@ -254,3 +254,5 @@ table.tbl .cgrid{margin:0;grid-template-columns:1fr;font-size:12px;min-width:120
 #s-dash .notice{padding:8px 12px;font-size:14px;margin-bottom:8px}
 .srow { border: 1px solid rgba(127,127,127,.35); border-radius: 10px; padding: 10px; margin: 0 0 10px; }
 .srow > .btn { margin-top: 8px; }
+.backfab { position: fixed; left: 12px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); z-index: 40; border: 0; border-radius: 999px; padding: 11px 18px; background: #0f1f3d; color: #fff; font: inherit; box-shadow: 0 4px 14px rgba(0,0,0,.3); cursor: pointer; }
+.backfab[hidden] { display: none; }

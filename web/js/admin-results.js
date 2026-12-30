@@ -11,7 +11,7 @@
     C.body(DR.scene('grade', 'রেজাল্ট আনা হচ্ছে…'));
     Promise.all([API.query('results', [['examId', '==', x._id]]), API.query('attempts', [['examId', '==', x._id], ['status', '==', 'active']])]).then(function (r) {
       DR.rankList(r[0]);
-      var list = r[0].sort(function (a, b) { return (a._rank || 1e9) - (b._rank || 1e9) || b.score - a.score; });
+      var list = r[0].sort(function (a, b) { return (a._rank || 1e9) - (b._rank || 1e9) || (b._listed ? 1 : 0) - (a._listed ? 1 : 0) || b.score - a.score; });
       var parts = x.partsOn ? x.parts || [] : [], st = {}, gs = {};
       list.forEach(function (p) { if (p.phone) (p.guest ? gs : st)[p.phone] = 1; });
       var head = ['মেধাক্রম', 'নাম', 'জেলা', 'মোবাইল', 'নম্বর', 'সঠিক', 'ভুল', 'বাদ', 'সময় (মি.)'].concat(parts.length ? ['MCQ'].concat(parts.map(function (p) { return p.t; })) : []).concat(['উৎস', 'ধরন']);
@@ -19,7 +19,7 @@
         var both = st[p.phone] && gs[p.phone] ? ' ⚠️ একই নম্বরে লগইন ও বাইরের দুটোই' : '';
         return [p._rank || '—', p.name + (p.guest ? ' (বাইরের)' : ''), p.district, p.phone, p.score, p.correct, p.wrong, p.blank, p.durMin != null ? p.durMin : '']
           .concat(parts.length ? [p.mcq != null ? p.mcq : p.score].concat(parts.map(function (_, i) { var z = (p.parts || [])[i]; return z && z.score != null ? z.score : ''; })) : [])
-          .concat([p.source || '', (p.practice ? 'অনুশীলন' : p._rank ? 'মেধাতালিকায়' : 'বাদ (একই নম্বরে আগে দিয়েছে)') + both]);
+          .concat([p.source || '', (p.practice ? 'অনুশীলন' : p._listed ? 'মেধাতালিকায়' : 'বাদ (একই নম্বরে আগে দিয়েছে)') + both]);
       });
       C.body('<div class="card">' + top(x, 'রেজাল্ট', 'rsBack') +
         '<p class="mut small">মোট ' + bn(list.length) + ' জন · এখন পরীক্ষা দিচ্ছে ' + bn(r[1].length) + ' জন' + (DR.rankOpen(x) ? '' : ' · মেধাক্রম ছাত্রদের কাছে এখনো প্রকাশ হয়নি') + '</p>' +

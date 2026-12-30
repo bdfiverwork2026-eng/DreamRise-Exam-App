@@ -9,7 +9,7 @@
  * Secrets (service account key) live in Script Properties, never in code.
  * Setup: menu 🎓 DreamRise App Hub → ⚙️ প্রথম সেটআপ.
  */
-const HUB_VERSION = '1.5';
+const HUB_VERSION = '1.7';
 const PASS_PREFIX = 'drpin-';
 const STUDENT_DOMAIN = 'student.dreamrise.app';
 
@@ -488,7 +488,7 @@ function _rankList(results) {
     if (!f || (r.submittedAt || 0) < (f.submittedAt || 0)) first[k] = r;
   });
   const list = Object.keys(first).map(k => first[k]);
-  list.sort((a, b) => b.score - a.score || ((a.durMin == null ? 1e9 : a.durMin) - (b.durMin == null ? 1e9 : b.durMin)) || (a.submittedAt || 0) - (b.submittedAt || 0));
+  list.sort((a, b) => (a.pass === false) - (b.pass === false) || b.score - a.score || ((a.durMin == null ? 1e9 : a.durMin) - (b.durMin == null ? 1e9 : b.durMin)) || (a.submittedAt || 0) - (b.submittedAt || 0));
   return list;
 }
 function _rankDue(ex) {
@@ -516,13 +516,14 @@ function _maybeRank(examOrId, force) {
   const res = _fsQuery('results', [['examId', '==', examId]]);
   const list = _rankList(res), N = list.length, writes = [];
   const avg = N ? list.reduce((s, r) => s + r.score, 0) / N : 0;
-  const rankOf = {};
+  const rankOf = {}, passedN = list.filter(r => r.pass !== false).length;
   list.forEach((r, i) => {
     const lower = list.filter(z => z.score < r.score).length;
-    rankOf[r.phone || r.uid] = { rank: i + 1, outOf: N, percentile: N ? Math.round(lower / N * 1000) / 10 : 0 };
+    const ok = r.pass !== false;
+    rankOf[r.phone || r.uid] = { rank: ok ? i + 1 : null, outOf: ok ? passedN : null, percentile: ok ? Math.round(lower / N * 1000) / 10 : null };
   });
   writes.push({ set: 'ranks/' + examId, data: { examId: examId, fullMarks: Number(ex.fullMarks || 0) + _partsFull(ex), at: new Date(),
-    list: list.map((r, i) => ({ r: i + 1, n: r.name, d: r.district, s: r.score, p: String(r.phone || '').slice(-3) })) } });
+    list: list.map((r, i) => ({ r: r.pass === false ? '' : i + 1, n: r.name, d: r.district, s: r.score, p: String(r.phone || '').slice(-3) })) } });
   const seen = {};
   res.forEach(r => {
     if (!r.phone || seen[r.phone]) return;
@@ -532,7 +533,7 @@ function _maybeRank(examOrId, force) {
     writes.push({ set: 'portal/' + examId + '_' + r.phone, data: {
       examId: examId, name: mine.name, district: mine.district, phone: mine.phone, score: mine.score, correct: mine.correct, wrong: mine.wrong, blank: mine.blank,
       fullMarks: mine.fullMarks, mcq: mine.mcq == null ? null : mine.mcq, mcqFull: mine.mcqFull || 0, parts: mine.parts || [], secs: mine.secs || [], pass: mine.pass, passPct: mine.passPct || 0, practice: !best,
-      rank: best ? best.rank : null, outOf: best ? N : null, percentile: best ? best.percentile : null } });
+      rank: best ? best.rank : null, outOf: best ? best.outOf : null, percentile: best ? best.percentile : null } });
   });
   writes.push({ set: 'exams/' + examId, merge: true, data: { rankAt: new Date(), stats: { attempts: res.length, ranked: N, avg: Math.round(avg * 100) / 100, at: new Date() } } });
   _fsCommit(writes);
@@ -558,7 +559,7 @@ function _backup(ex, ranked, all) {
     const rows = [];
     const rankedIds = {}; ranked.forEach((r, i) => { rankedIds[r.uid] = i + 1; });
     all.slice().sort((a, b) => (rankedIds[a.uid] || 1e9) - (rankedIds[b.uid] || 1e9) || b.score - a.score).forEach(r => {
-      rows.push([rankedIds[r.uid] || '', r.name, r.district, "'" + r.phone, r.score, r.correct, r.wrong, r.blank, r.durMin == null ? '' : r.durMin, r.source]
+      rows.push([r.pass === false ? '' : rankedIds[r.uid] || '', r.name, r.district, "'" + r.phone, r.score, r.correct, r.wrong, r.blank, r.durMin == null ? '' : r.durMin, r.source]
         .concat(secNames.map((_, i) => (r.secs && r.secs[i]) ? r.secs[i].score : ''))
         .concat(parts.length ? [r.mcq == null ? r.score : r.mcq].concat(parts.map((_, i) => r.parts && r.parts[i] && r.parts[i].score != null ? r.parts[i].score : '')) : [])
         .concat([r.practice ? 'অনুশীলন' : rankedIds[r.uid] ? 'মেধাতালিকায়' : 'দ্বিতীয়বার']));
@@ -572,7 +573,11 @@ function _backup(ex, ranked, all) {
     };
     put(ss, name);
     const priv = _fsGet('examPriv/' + ex._id);            // the exam's own sheet gets the result too
-    if (priv && priv.sheetId) put(SpreadsheetApp.openById(priv.sheetId), 'রেজাল্ট');
+    if (priv && priv.sheetId) {
+      const own = SpreadsheetApp.openById(priv.sheetId);
+      put(own, 'রেজাল্ট');
+      _classicPages(own, ex, ranked);
+    }
   } catch (e) { console.error('backup', e); }
 }
 
@@ -589,7 +594,7 @@ function _job() {
     const recent = _recentExams();
     if (!recent.length) { p.setProperty('LAST_JOB', String(Date.now())); return; }
     recent.forEach(ex => _closeExpired(ex));
-    if (recent.some(ex => ex.hasForm)) { _openForms(recent); _importForms(recent); }
+    if (recent.some(ex => ex.hasForm)) { _openForms(recent); _importForms(recent); _exportToForms(recent); }
     _gradeExam('');
     _recentExams().forEach(ex => _maybeRank(ex, false));   // fresh copies (gradedAt may have changed)
     p.setProperty('LAST_JOB', String(Date.now()));
@@ -784,8 +789,10 @@ function _importForms(recent) {
       if (!resps.length) return;
       const writes = [], first = {}; let newest = since;
       _fsQuery('taken', [['examId', '==', ex._id]]).forEach(t => { first[t.phone] = t.uid; });
+      const ours = {}; _fsQuery('formOut', [['examId', '==', ex._id]]).forEach(o => { ours[o.respId] = 1; });
       resps.forEach(r => {
         const t = r.getTimestamp().getTime(); newest = Math.max(newest, t);
+        if (ours[r.getId()]) return;                                  // sent from the app by _exportToForms
         const by = {}; r.getItemResponses().forEach(ir => { by[ir.getItem().getId()] = ir.getResponse(); });
         const answers = {};
         priv.map.q.forEach(q => { const v = by[q.item]; if (v !== undefined && v !== '') { const j = q.opts.indexOf(String(v)); if (j >= 0) answers[q.id] = j; } });
@@ -804,4 +811,128 @@ function _importForms(recent) {
       props.setProperty(pk, String(newest));
     } catch (e) { console.error('form import', ex._id, e); }
   });
+}
+
+// app / website submissions → the exam's Google Form, so that Responses holds everyone
+function _exportToForms(recent) {
+  const began = Date.now();
+  (recent || _recentExams()).filter(ex => ex.hasForm).forEach(ex => {
+    let form = null, wasOpen = true;
+    try {
+      const priv = _fsGet('examPriv/' + ex._id); if (!priv || !priv.formId || !priv.map) return;
+      const sent = {}; _fsQuery('formOut', [['examId', '==', ex._id]]).forEach(o => { sent[o.uid] = 1; });
+      const todo = _fsQuery('results', [['examId', '==', ex._id]]).filter(r => r.source !== 'form' && !r.practice && r.uid && !sent[r.uid]);
+      if (!todo.length) return;
+      form = FormApp.openById(priv.formId);
+      wasOpen = form.isAcceptingResponses(); if (!wasOpen) form.setAcceptingResponses(true);
+      const items = {}; form.getItems().forEach(it => { items[it.getId()] = it; });
+      const typed = it => {
+        const T = FormApp.ItemType, k = it.getType();
+        return k === T.TEXT ? it.asTextItem() : k === T.PARAGRAPH_TEXT ? it.asParagraphTextItem() : k === T.MULTIPLE_CHOICE ? it.asMultipleChoiceItem()
+          : k === T.CHECKBOX ? it.asCheckboxItem() : k === T.SCALE ? it.asScaleItem() : null;
+      };
+      for (let n = 0; n < todo.length && Date.now() - began < 3 * 60000; n++) {
+        const r = todo[n];
+        try {
+          const a = _fsGet('attempts/' + ex._id + '_' + r.uid); if (!a) continue;
+          const out = form.createResponse();
+          const put = (id, value) => {
+            if (value === undefined || value === null || value === '' || !items[id]) return;
+            try {
+              const it = typed(items[id]); if (!it) return;
+              const k = items[id].getType();
+              if (k === FormApp.ItemType.CHECKBOX) value = [].concat(value);
+              else if (k === FormApp.ItemType.SCALE) value = Number(value);
+              else value = String(value);
+              out.withItemResponse(it.createResponse(value));
+            } catch (e) { console.warn('form answer', e); }
+          };
+          put(priv.map.name, r.name || a.name || '—');
+          put(priv.map.district, r.district || a.district || '—');
+          put(priv.map.phone, r.phone || a.phone);
+          (priv.map.q || []).forEach(q => { const j = (a.answers || {})[q.id]; if (j !== undefined && j !== null && j !== '') put(q.item, q.opts[Number(j)] || ('অপশন ' + (Number(j) + 1))); });
+          (priv.map.extras || []).forEach(x => put(x.item, (a.extras || {})[x.id]));
+          const done = out.submit();
+          _fsCommit([{ set: 'formOut/' + ex._id + '_' + r.uid, data: { examId: ex._id, uid: r.uid, respId: done.getId(), at: new Date() } }]);
+        } catch (e) { console.error('form export', ex._id, r.uid, e); }
+      }
+    } catch (e) { console.error('form export', ex._id, e); }
+    finally { if (form && !wasOpen) form.setAcceptingResponses(false); }
+  });
+}
+
+// ═══════════════ "Ranking Page" and "PDF Report" tabs in the old DreamRise style ═══════════════
+const DR_LOGO = 'https://github.com/ibrahimsiddiknasib-glitch/DreamRise/blob/main/Logo_For_Dark.png?raw=true';
+function _classicPages(book, ex, list) {
+  const parts = _partsOf(ex), secs = ex.sections && ex.sections.length && ex.sections[0].title ? ex.sections : [];
+  const full = Number(ex.fullMarks || 0) + _partsFull(ex), N = list.length, passed = list.filter(r => r.pass === true).length;
+  const avg = N ? list.reduce((t, r) => t + r.score, 0) / N : 0, high = N ? Math.max.apply(null, list.map(r => r.score)) : 0;
+  const passPct = Number(ex.passPct || 0);
+  const summary = 'Total Q: ' + (ex.totalQ || 0) + ' | Full Marks: ' + full.toFixed(2) +
+    (passPct ? ' | Pass Mark: ' + passPct + '% (' + (full * passPct / 100).toFixed(2) + ')' : '') +
+    ' | Examinees: ' + N + ' | Passed: ' + passed + ' | Avg: ' + avg.toFixed(2) + ' | Highest: ' + high.toFixed(2);
+  const sec = (r, s) => (r.secs || []).filter(z => z.n === s.n)[0] || { correct: 0, wrong: 0, score: 0 };
+  const part = (r, i) => r.parts && r.parts[i] && r.parts[i].score != null ? r.parts[i].score : '';
+  const person = (r, i) => [r.pass === false ? '' : i + 1, r.name || '', r.district || '', '********' + String(r.phone || '').slice(-3)];
+  const verdict = r => r.pass === true ? 'PASS' : r.pass === false ? 'FAIL' : '';
+  const totals = r => [r.correct, r.wrong, parts.length && r.mcq != null ? r.mcq : r.score];
+
+  const h1 = ['Rank', 'Student Name', 'District', 'WhatsApp'];
+  secs.forEach(s => h1.push(s.title + '(C)', s.title + '(W)', s.title + '(S)'));
+  h1.push('Total C', 'Total W', parts.length ? 'MCQ Score' : 'Score');
+  if (parts.length) { parts.forEach(p => h1.push(p.t)); h1.push('Grand Total'); }
+  h1.push('Result');
+  const rows1 = list.map((r, i) => {
+    const row = person(r, i);
+    secs.forEach(s => { const z = sec(r, s); row.push(z.correct, z.wrong, z.score); });
+    row.push.apply(row, totals(r));
+    if (parts.length) { parts.forEach((p, k) => row.push(part(r, k))); row.push(r.score); }
+    row.push(verdict(r));
+    return { v: row, pass: r.pass, top: i < 3 && r.pass !== false };
+  });
+
+  const h2 = ['Rank', 'Student Name', 'District', 'WhatsApp', 'Total C', 'Total W', parts.length ? 'MCQ Score' : 'Score'];
+  if (parts.length) h2.push('Grand Total');
+  h2.push('Result');
+  const rows2 = [];
+  list.forEach((r, i) => {
+    const row = person(r, i).concat(totals(r));
+    if (parts.length) row.push(r.score);
+    row.push(verdict(r));
+    rows2.push({ v: row, pass: r.pass, top: i < 3 && r.pass !== false });
+    const notes = secs.map(s => {
+      const z = sec(r, s);
+      return s.title + ': ✔' + z.correct + ' ✘' + z.wrong + ' [' + Number(z.score).toFixed(2) + ']' + (Number(s.pass) > 0 ? ' পাস:' + s.pass : '');
+    }).concat(parts.map((p, k) => p.t + ': ' + (part(r, k) === '' ? '—' : part(r, k))));
+    if (notes.length) rows2.push({ note: '↳ ' + notes.join(' | '), pass: r.pass, top: i < 3 && r.pass !== false });
+  });
+
+  _classicTab(book, 'Ranking Page', ex, summary, h1, rows1);
+  _classicTab(book, 'PDF Report', ex, summary, h2, rows2);
+}
+function _classicTab(book, tab, ex, summary, head, rows) {
+  const sh = book.getSheetByName(tab) || book.insertSheet(tab), C = head.length;
+  sh.getImages().forEach(im => im.remove());
+  sh.clear();
+  if (sh.getMaxColumns() < C) sh.insertColumnsAfter(sh.getMaxColumns(), C - sh.getMaxColumns());
+  const band = (row, text, bg, color, size) => sh.getRange(row, 1, 1, C).merge().setValue(text).setBackground(bg).setFontColor(color)
+    .setFontSize(size).setHorizontalAlignment('center').setVerticalAlignment('middle');
+  band(1, '', '#0f1f3d', '#ffffff', 22); sh.setRowHeight(1, 72);
+  band(2, '- ' + String(ex.name || '').toUpperCase() + ' RESULT -', '#2563eb', '#ffffff', 14).setFontWeight('bold'); sh.setRowHeight(2, 32);
+  band(3, summary, '#f1f5f9', '#000000', 10);
+  sh.getRange(4, 1, 1, C).setValues([head]).setBackground('#0f172a').setFontColor('#ffffff').setFontWeight('bold').setHorizontalAlignment('center');
+  rows.forEach((r, i) => {
+    const y = 5 + i, bg = r.pass === false ? '#fee2e2' : r.top ? '#dcfce7' : '#f8fafc';
+    const line = sh.getRange(y, 1, 1, C).setBackground(bg);
+    if (r.note) { line.merge().setValue(r.note).setFontSize(9).setFontColor('#64748b'); return; }
+    line.setValues([r.v]).setFontColor(r.pass === false ? '#b91c1c' : '#111827').setHorizontalAlignment('center').setVerticalAlignment('middle');
+    sh.getRange(y, 2).setHorizontalAlignment('left'); sh.getRange(y, 1).setFontWeight('bold');
+  });
+  const end = 6 + rows.length;
+  band(end, 'Result Published: ' + Utilities.formatDate(new Date(), 'Asia/Dhaka', "EEEE, d MMMM yyyy 'at' h:mm a"), '#f1f5f9', '#000000', 11).setFontWeight('bold');
+  band(end + 1, 'Developed By DreamRise & Ibrahim', '#fafafa', '#64748b', 9).setFontStyle('italic');
+  sh.getRange(1, 1, end + 1, C).setFontFamily('Anek Bangla');
+  for (let c = 1; c <= C; c++) sh.setColumnWidth(c, c === 1 ? 55 : c === 2 ? 200 : c === 3 ? 110 : c === 4 ? 110 : 75);
+  sh.setHiddenGridlines(true);
+  try { sh.insertImage(DR_LOGO, 1, 1, 10, 10).setWidth(190).setHeight(52); } catch (e) { sh.getRange(1, 1).setValue('DreamRise'); }
 }
