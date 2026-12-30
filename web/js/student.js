@@ -59,7 +59,11 @@
     $('authLogin').classList.toggle('hide', t !== 'login');
     $('authReg').classList.toggle('hide', t !== 'reg');
   });
-  function busy(btn, on, text) { btn.disabled = on; if (text) { btn.setAttribute('data-t', btn.getAttribute('data-t') || btn.textContent); btn.textContent = on ? text : btn.getAttribute('data-t'); } }
+  function busy(btn, on, text) {        // while busy the button says what is happening; afterwards its own label comes back
+    btn.disabled = on; btn.setAttribute('aria-busy', on ? 'true' : 'false');
+    if (on && text) { if (!btn.hasAttribute('data-t')) btn.setAttribute('data-t', btn.textContent); btn.textContent = text; }
+    else if (!on && btn.hasAttribute('data-t')) btn.textContent = btn.getAttribute('data-t');
+  }
   function afterLogin() {
     var back = DR.load('dr_back'); DR.store('dr_back', null);
     if (back && back !== '/') DR.go(back); else S.home();
@@ -149,12 +153,19 @@
       dash = { exams: exams, res: res, att: att, batchName: batchName, notices: notices, mine: mine };
       render();
       DR.Practice.tab(dash);
+      showTab((location.hash || '').slice(1), false);
       DR.show('s-dash');
     }).catch(function (e) { DR.fail('ড্যাশবোর্ড আনা গেল না', DR.msg(e), S.dashboard); });
   };
   function render() {
     var me = DR.me;
-    $('dHello').textContent = 'স্বাগতম, ' + me.name;
+    var hr = DR.dhaka(DR.nowS()).getUTCHours();
+    $('dHello').textContent = (hr >= 4 && hr < 12 ? 'শুভ সকাল' : hr < 17 && hr >= 12 ? 'শুভ দুপুর' : hr >= 17 && hr < 20 ? 'শুভ সন্ধ্যা' : 'স্বাগতম') + ', ' + me.name;
+    var got = dash.exams.filter(function (x) { var r = dash.res[x._id]; return r && !r.practice && r.fullMarks; });
+    var av = got.length ? got.reduce(function (t, x) { var r = dash.res[x._id]; return t + Math.max(0, r.score / r.fullMarks * 100); }, 0) / got.length : null;
+    var live = dash.exams.filter(function (x) { return DR.phase(x) === 'live' && x.on && !(dash.att[x._id] && dash.att[x._id].status === 'submitted'); }).length;
+    $('dQuick').innerHTML = '<span>📝 পরীক্ষা <b>' + bn(got.length) + '</b></span>' + (av !== null ? '<span>📊 গড় <b>' + DR.num(Math.round(av)) + '%</b></span>' : '') +
+      (live ? '<span class="hq-live">🔴 এখন চলছে <b>' + bn(live) + '</b></span>' : '');
     $('dSub').textContent = (me.district || '') + ' · ' + me.phone;
     $('dBatches').innerHTML = dash.mine.length ? DR.grid(dash.mine.map(function (b) { return dash.batchName[b] || b; })) : '<div class="small mut">এখনো কোনো ব্যাচে যুক্ত নন</div>';
     $('dNotices').innerHTML = dash.notices.map(function (n) { return '<div class="notice">📢 ' + esc(n.text) + '<small>' + DR.label(n.at) + '</small></div>'; }).join('');
@@ -196,7 +207,7 @@
   });
   S.resultModal = function (x, r) {
     DR.modal('<h2>' + esc(x.name) + '</h2><div id="rmBody">' + resultHtml(x, r) + '</div>');
-    S.withRank(x, r, function (rr) { var b = $('rmBody'); if (b && rr.rank) { b.innerHTML = resultHtml(x, rr); DR.Fx.celebrate(x, rr); } });
+    S.withRank(x, r, function (rr) { var b = $('rmBody'); if (!b) return; if (rr.rank) b.innerHTML = resultHtml(x, rr); DR.Fx.celebrate(x, rr); });
   };
   // the merit position lives in portal/<exam>_<phone>, readable only while ranking is open
   S.withRank = function (x, r, cb) {
@@ -206,10 +217,12 @@
     }, function () { cb(r); });
   };
   function resultHtml(x, r) {
-    var open = DR.rankOpen(x) && x.rankMode !== 'never';
-    var h = '<div class="score"><div class="big">' + DR.num(r.score) + '</div><div class="of">মোট ' + DR.num(r.fullMarks) + ' নম্বরের মধ্যে</div>' +
-      (r.pass === true || r.pass === false ? '<div class="chips" style="justify-content:center"><span class="chip ' + (r.pass ? 'ok' : 'neg') + '">' + (r.pass ? 'পাস' : 'ফেল') + '</span></div>' : '') + '</div>' +
-      '<div class="breakdown"><div><b>' + bn(r.correct) + '</b>সঠিক</div><div><b>' + bn(r.wrong) + '</b>ভুল</div><div><b>' + bn(r.blank) + '</b>উত্তর দেয়নি</div></div>';
+    var open = DR.rankOpen(x) && x.rankMode !== 'never', p = DR.Fx.pct(r), tried = r.correct + r.wrong;
+    var h = '<div class="score"><div class="scorerow">' + DR.Fx.ring(p) + '<div><div class="big">' + DR.num(r.score) + '</div><div class="of">মোট ' + DR.num(r.fullMarks) + ' নম্বরের মধ্যে</div>' +
+      (r.pass === true || r.pass === false ? '<div class="chips"><span class="chip ' + (r.pass ? 'ok' : 'neg') + '">' + (r.pass ? '✓ পাস' : '✗ ফেল') + '</span></div>' : '') + '</div></div></div>' +
+      DR.Fx.verdict(r, x) +
+      '<div class="breakdown b4"><div class="bk-r"><b>' + bn(r.correct) + '</b>সঠিক</div><div class="bk-w"><b>' + bn(r.wrong) + '</b>ভুল</div><div><b>' + bn(r.blank) + '</b>উত্তর দেয়নি</div><div><b>' + (tried ? DR.num(Math.round(r.correct / tried * 100)) + '%' : '—') + '</b>নির্ভুলতা</div></div>' +
+      (r.durMin != null && r.durMin !== '' ? '<p class="center mut small">⏱️ সময় লেগেছে ' + DR.num(r.durMin) + ' মিনিট' + (x.minutes ? ' (' + bn(x.minutes) + ' মিনিটের মধ্যে)' : '') + '</p>' : '');
     if (open && r.rank) h += '<p class="center">' + DR.Fx.medal(r.rank) + 'মেধাক্রম <b>' + bn(r.rank) + '</b> / ' + bn(r.outOf) + (r.percentile != null ? ' · তোমার চেয়ে কম পেয়েছে ' + DR.num(r.percentile) + '%' : '') + '</p>';
     else if (open && r.pass === false && !r.practice) h += '<p class="center mut small">পাস না হওয়ায় কোনো মেধাক্রম নেই।</p>';
     else if (!r.practice && x.rankMode !== 'never') h += '<p class="center mut small">মেধাক্রম প্রকাশ হবে ' + (x.rankMode === 'auto' ? DR.label(x.end) + '-এ' : 'অ্যাডমিন প্রকাশ করলে') + '।</p>';
@@ -241,14 +254,21 @@
     }
     step(); cdTimer = setInterval(step, 1000);
   }
-  DR.on($('dTabs'), 'click', function (e) {
-    var t = e.target.getAttribute('data-t'); if (!t) return;
-    [].forEach.call(this.children, function (b) { b.classList.toggle('on', b.getAttribute('data-t') === t); });
+  // the open tab lives in the address (#progress, #practice), so a refresh or a shared link keeps it
+  function showTab(t, fetch) {
+    if (['exams', 'progress', 'practice'].indexOf(t) < 0) t = 'exams';
+    [].forEach.call($('dTabs').children, function (b) { var on = b.getAttribute('data-t') === t; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
     $('dExams').classList.toggle('hide', t !== 'exams');
     $('dProgress').classList.toggle('hide', t !== 'progress');
     $('dPractice').classList.toggle('hide', t !== 'practice');
-    if (Date.now() - dashAt > 45e3) S.dashboard();          // fresh marks each time a tab is opened
+    if (fetch && Date.now() - dashAt > 45e3) S.dashboard();          // fresh marks each time a tab is opened
     else if (t === 'practice') DR.Practice.load();
+  }
+  DR.on($('dTabs'), 'click', function (e) {
+    var bt = e.target.closest ? e.target.closest('[data-t]') : null; if (!bt) return;
+    var t = bt.getAttribute('data-t');
+    history.replaceState(history.state, '', t === 'exams' ? '/' : '/#' + t);
+    showTab(t, true);
   });
   document.addEventListener('visibilitychange', function () { if (!document.hidden && DR.screen === 's-dash' && DR.me && Date.now() - dashAt > 120e3) S.dashboard(); });
 
@@ -262,7 +282,11 @@
     var pcts = done.map(function (x) { var r = dash.res[x._id]; return r.fullMarks ? Math.max(0, r.score / r.fullMarks * 100) : 0; });
     var avg = pcts.length ? pcts.reduce(function (a, b) { return a + b; }, 0) / pcts.length : 0;
     var best = pcts.length ? Math.max.apply(null, pcts) : 0;
-    var h = '<div class="stats"><div class="stat"><b>' + bn(done.length) + '</b><span>পরীক্ষা দিয়েছ</span></div><div class="stat"><b>' + (pcts.length ? DR.num(avg) + '%' : '—') + '</b><span>গড়</span></div><div class="stat"><b>' + (pcts.length ? DR.num(best) + '%' : '—') + '</b><span>সর্বোচ্চ</span></div></div>';
+    var R = done.map(function (x) { return dash.res[x._id]; }), C = 0, Wr = 0, Bl = 0, neg = 0;
+    done.forEach(function (x) { var r = dash.res[x._id]; C += r.correct || 0; Wr += r.wrong || 0; Bl += r.blank || 0; neg += (r.wrong || 0) * Number(x.negMark || 0); });
+    var acc = C + Wr ? C / (C + Wr) * 100 : null;
+    var h = '<div class="stats s4"><div class="stat"><b>' + bn(done.length) + '</b><span>পরীক্ষা দিয়েছ</span></div><div class="stat"><b>' + (pcts.length ? DR.num(Math.round(avg)) + '%' : '—') + '</b><span>গড়</span></div><div class="stat"><b>' + (pcts.length ? DR.num(Math.round(best)) + '%' : '—') + '</b><span>সর্বোচ্চ</span></div><div class="stat"><b>' + (acc !== null ? DR.num(Math.round(acc)) + '%' : '—') + '</b><span>নির্ভুলতা</span></div></div>';
+    if (pcts.length) h += goalCard(pcts, avg) + insights(done, R, pcts, { acc: acc, neg: neg, blank: Bl, tot: C + Wr + Bl });
     if (wait.length) h += '<div class="note info on">⏳ ' + esc(wait.map(function (x) { return x.name; }).join(', ')) + ' — নম্বর হিসাব হচ্ছে, কয়েক মিনিট পর আবার দেখো।</div>';
     if (pcts.length >= 2) h += '<div class="card"><h2>নম্বরের ধারা (%)</h2>' + DR.Fx.lines(done.map(function (x, i) {
       var full = dash.res[x._id].fullMarks, st = x.stats || {};
@@ -284,6 +308,51 @@
         var td = document.querySelector('[data-rk="' + x._id + '"]'); if (td && rr.rank) td.textContent = bn(rr.rank) + '/' + bn(rr.outOf);
       });
     });
+  }
+
+  // ───────── goal & smart analysis (worked out on the phone from the student's own results) ─────────
+  function goalKey() { return 'dr_goal_' + ((DR.me && DR.me.uid) || ''); }
+  function goalCard(pcts, avg) {
+    var g = Number(DR.load(goalKey())) || 0, last = pcts[pcts.length - 1];
+    var body = g ? '<div class="small">সবশেষ <b>' + DR.num(Math.round(last)) + '%</b> · গড় <b>' + DR.num(Math.round(avg)) + '%</b> · লক্ষ্য <b>' + bn(g) + '%</b></div>' +
+      '<div class="gbar"><i style="width:' + Math.min(100, last / g * 100) + '%"></i><em style="left:' + Math.min(100, g) + '%"></em></div>' +
+      '<div class="small ' + (last >= g ? 'okmsg' : 'mut') + '">' + (last >= g ? '🎯 লক্ষ্য ছুঁয়েছ! এবার লক্ষ্যটা একটু বাড়িয়ে দাও।' : 'লক্ষ্যে পৌঁছাতে আরও ' + DR.num(Math.round(g - last)) + '% দরকার।') + '</div>'
+      : '<p class="small mut" style="margin:0">একটা লক্ষ্য ঠিক করো — প্রতি পরীক্ষার পর দেখবে কতটা কাছে এলে।</p>';
+    return '<div class="card"><div class="arow"><h2 style="flex:1;margin:0">🎯 আমার লক্ষ্য</h2><button class="btn ghost sm" type="button" id="goalSet">' + (g ? 'বদলাও' : 'লক্ষ্য দাও') + '</button></div>' + body + '</div>';
+  }
+  DR.on($('dProgress'), 'click', function (e) {
+    if (!e.target.closest || !e.target.closest('#goalSet')) return;
+    var g = Number(DR.load(goalKey())) || 70;
+    DR.modal('<h2>🎯 লক্ষ্য কত %?</h2><p class="mut small">প্রতিটা পরীক্ষায় কত শতাংশ নম্বর পেতে চাও?</p><input type="range" id="gIn" min="30" max="100" step="5" value="' + g + '" style="width:100%"><p class="center"><b id="gVal" style="font-size:28px">' + bn(g) + '%</b></p><button class="btn pri full" type="button" id="gOk">সেভ করো</button>' + (DR.load(goalKey()) ? '<button class="btn ghost full" type="button" id="gDel" style="margin-top:8px">লক্ষ্য মুছে দাও</button>' : ''), function () {
+      $('gIn').oninput = function () { $('gVal').textContent = bn(this.value) + '%'; };
+      $('gOk').onclick = function () { DR.store(goalKey(), Number($('gIn').value)); DR.closeModal(); render(); DR.toast('🎯 লক্ষ্য সেভ হয়েছে'); };
+      DR.on($('gDel'), 'click', function () { DR.store(goalKey(), null); DR.closeModal(); render(); });
+    });
+  });
+  function insights(done, R, pcts, t) {
+    var out = [], n = pcts.length;
+    if (n >= 2) {
+      var k = Math.min(3, Math.floor(n / 2)) || 1, a = pcts.slice(-k), b = pcts.slice(0, n - k);
+      var ra = a.reduce(function (s, v) { return s + v; }, 0) / a.length, rb = b.reduce(function (s, v) { return s + v; }, 0) / b.length, d = ra - rb;
+      out.push(d >= 3 ? ['up', '📈', 'উন্নতি হচ্ছে', 'সাম্প্রতিক পরীক্ষাগুলোতে গড়ে ' + DR.num(Math.round(d)) + '% বেশি পাচ্ছ। এভাবেই চালিয়ে যাও।']
+        : d <= -3 ? ['down', '📉', 'নম্বর একটু কমছে', 'সাম্প্রতিক পরীক্ষাগুলোতে গড়ে ' + DR.num(Math.round(-d)) + '% কম। আগের ভুলগুলো আবার দেখে নাও।']
+        : ['flat', '➖', 'নম্বর স্থির আছে', 'উন্নতির জন্য দুর্বল সাবজেক্টে আলাদা সময় দাও।']);
+    }
+    var subs = DR.subjects(R);
+    if (subs.length >= 2) {
+      var w = subs[0], s = subs[subs.length - 1];
+      out.push(['weak', '🧩', 'সবচেয়ে দুর্বল: ' + w.t, 'সঠিক ' + DR.num(Math.round(w.p)) + '%। ' + (s.p - w.p >= 10 ? 'সবচেয়ে ভালো ' + s.t + ' (' + DR.num(Math.round(s.p)) + '%)।' : '')]);
+    }
+    if (t.neg >= 1) out.push(['neg', '✂️', 'নেগেটিভে কাটা গেছে ' + DR.num(Math.round(t.neg * 100) / 100) + ' নম্বর', t.acc !== null && t.acc < 70 ? 'নির্ভুলতা ' + DR.num(Math.round(t.acc)) + '% — নিশ্চিত না হলে উত্তর না দেওয়াই ভালো।' : 'নির্ভুলতা ভালো, তবু অনুমান কমালে নম্বর বাড়বে।']);
+    if (t.tot && t.blank / t.tot > .25) out.push(['blank', '⏳', 'অনেক প্রশ্ন বাদ যাচ্ছে', 'মোট প্রশ্নের ' + DR.num(Math.round(t.blank / t.tot * 100)) + '% উত্তর দাওনি। সময় ভাগ করে পড়ার অনুশীলন করো।']);
+    if (n >= 3) {
+      var m = pcts.reduce(function (s, v) { return s + v; }, 0) / n, sd = Math.sqrt(pcts.reduce(function (s, v) { return s + (v - m) * (v - m); }, 0) / n);
+      if (sd > 15) out.push(['var', '🎢', 'নম্বর ওঠানামা করছে', 'একেক পরীক্ষায় অনেক পার্থক্য (±' + DR.num(Math.round(sd)) + '%)। নিয়মিত পড়লে ফল স্থির হবে।']);
+    }
+    if (!out.length) return '';
+    return '<div class="card"><h2>🧠 স্মার্ট বিশ্লেষণ</h2><p class="hint" style="margin-top:-4px">তোমার নিজের রেজাল্ট থেকে হিসাব করা</p>' +
+      out.map(function (z) { return '<div class="ins ins-' + z[0] + '"><span class="ii">' + z[1] + '</span><div><b>' + esc(z[2]) + '</b><span>' + esc(z[3]) + '</span></div></div>'; }).join('') +
+      '<div class="acts"><button class="btn pri sm" type="button" onclick="document.querySelector(\'#dTabs [data-t=practice]\').click()">🎯 ভুল প্রশ্ন অনুশীলন</button></div></div>';
   }
 
   // ───────── public result search ─────────
@@ -325,7 +394,7 @@
       $('mName').textContent = x.name + ' — মেধাতালিকা';
       if (!rk || !rk.list) {
         $('mSub').textContent = x.rankMode === 'never' ? 'এই পরীক্ষার মেধাতালিকা প্রকাশ হবে না।' : 'মেধাতালিকা এখনো প্রকাশ হয়নি' + (x.rankMode === 'auto' ? ' — প্রকাশ হবে ' + DR.label(x.end) + '-এ।' : '।');
-        $('mTbl').innerHTML = ''; $('mPdf').classList.add('hide'); DR.show('s-merit'); return;
+        $('mTbl').innerHTML = ''; $('mPdf').classList.add('hide'); $('mFind').classList.add('hide'); DR.show('s-merit'); return;
       }
       $('mSub').textContent = 'মোট ' + bn(rk.list.length) + ' জন · পূর্ণমান ' + DR.num(rk.fullMarks);
       var myPhone = DR.me && DR.me.phone;
@@ -335,14 +404,17 @@
         $('mTbl').innerHTML = '<tr><th>#</th><th>নাম</th><th>জেলা</th><th>নম্বর</th></tr>' + rk.list.filter(function (p) {
           return !q || (p.n + ' ' + p.d).toLowerCase().indexOf(q) >= 0;
         }).slice(0, 1000).map(function (p) {
-          return '<tr' + (isMe(p) ? ' class="me"' : '') + '><td>' + (!p.r ? '' : p.r <= 3 ? DR.Fx.medal(p.r) : bn(p.r)) + '</td><td>' + esc(p.n) + '</td><td>' + esc(p.d) + '</td><td>' + DR.num(p.s) + '</td></tr>';
+          return '<tr' + (isMe(p) ? ' class="me" id="mMe"' : p.r && p.r <= 3 ? ' class="pd' + p.r + '"' : '') + '><td>' + (!p.r ? '' : p.r <= 3 ? DR.Fx.medal(p.r) : bn(p.r)) + '</td><td>' + esc(p.n) + '</td><td>' + esc(p.d) + '</td><td>' + DR.num(p.s) + '</td></tr>';
         }).join('');
       }
       $('mPdf').classList.remove('hide');
       $('mPdf').onclick = function () { DR.Print.table(x.name + ' — মেধাতালিকা', DR.dateOnly(x.start) + ' · মোট ' + bn(rk.list.length) + ' জন · পূর্ণমান ' + DR.num(rk.fullMarks), ['মেধাক্রম', 'নাম', 'জেলা', 'নম্বর'], rk.list.map(function (p) { return [p.r ? bn(p.r) : '', p.n, p.d, DR.num(p.s)]; })); };
       draw(''); $('mSearch').oninput = function () { draw(this.value); };
+      var mine = rk.list.filter(isMe)[0];
+      $('mFind').classList.toggle('hide', !mine);
+      $('mFind').onclick = function () { $('mSearch').value = ''; draw(''); var r = $('mMe'); if (r) { r.scrollIntoView({ behavior: 'smooth', block: 'center' }); r.classList.remove('pulse'); void r.offsetWidth; r.classList.add('pulse'); } };
       DR.show('s-merit');
-      var top = rk.list.filter(isMe)[0]; if (top) DR.Fx.celebrate(x, { rank: top.r });
+      var top = rk.list.filter(isMe)[0]; if (top && top.r) DR.Fx.celebrate(x, { rank: top.r, score: top.s, fullMarks: rk.fullMarks, pass: null });
     }).catch(function (e) { DR.fail('মেধাতালিকা পাওয়া গেল না', e && e.code === 'nf' ? 'লিংকটা ঠিক আছে কিনা দেখুন।' : DR.msg(e), function () { S.merit(slug); }); });
   };
 })();

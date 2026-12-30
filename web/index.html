@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f1f3d">
+<script>try{var t=localStorage.getItem('dr_theme');if(t==='"dark"'||(!t&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.className='dark';}catch(e){}</script>
 <meta name="robots" content="noindex">
 <title>DreamRise</title>
 <link rel="manifest" href="/manifest.json">
@@ -19,6 +20,7 @@
     <a href="/" id="homeLink"><img src="/img/mark.png" alt=""><b>DreamRise</b></a>
     <div class="ttl" id="topTitle"></div>
     <span class="who" id="who"></span>
+    <button class="tbtn icon" id="themeBtn" type="button" aria-label="ডার্ক / লাইট মোড" title="ডার্ক / লাইট মোড">🌙</button>
     <button class="tbtn hide" id="logoutBtn" type="button">বের হন</button>
   </div>
 </header>
@@ -95,10 +97,11 @@
     <div class="hero">
       <h1 id="dHello">স্বাগতম</h1>
       <p class="mut" id="dSub" style="margin:0 0 6px"></p>
+      <div class="hq" id="dQuick"></div>
       <div id="dBatches"></div>
     </div>
     <div id="dNotices"></div>
-    <div class="tabs" id="dTabs"><button type="button" data-t="exams" class="on">পরীক্ষা</button><button type="button" data-t="progress">অগ্রগতি</button><button type="button" data-t="practice">ভুল অনুশীলন</button></div>
+    <div class="tabs" id="dTabs" role="tablist" aria-label="ড্যাশবোর্ড"><button type="button" role="tab" data-t="exams" class="on">পরীক্ষা</button><button type="button" role="tab" data-t="progress">অগ্রগতি</button><button type="button" role="tab" data-t="practice">ভুল অনুশীলন</button></div>
     <div id="dExams">
       <div class="secttl">চলছে ও আসন্ন</div><div id="dNow"></div>
       <div class="secttl">আগের পরীক্ষা</div><div id="dPast"></div>
@@ -191,7 +194,7 @@
     <div class="card">
       <h1 id="mName">মেধাতালিকা</h1>
       <p class="mut small" id="mSub"></p>
-      <div class="acts noprint" style="margin:0 0 10px"><button class="btn ghost sm hide" type="button" id="mPdf">⬇️ মেধাতালিকা PDF</button></div>
+      <div class="acts noprint" style="margin:0 0 10px"><button class="btn ghost sm hide" type="button" id="mPdf">⬇️ মেধাতালিকা PDF</button><button class="btn pri sm hide" type="button" id="mFind">📍 আমার অবস্থান</button></div>
       <input class="inp noprint" id="mSearch" placeholder="নাম বা জেলা দিয়ে খুঁজুন">
       <div class="tblw" style="margin-top:10px"><table class="tbl" id="mTbl"></table></div>
     </div>
@@ -223,8 +226,10 @@
 </main>
 <p class="center small foot"><a href="#" id="aboutLink">ℹ️ About DreamRise</a></p>
 
-<div class="modal" id="modal"><div class="box" id="modalBox"></div></div>
-<div class="toast" id="toast"></div>
+<div class="netbar hide" id="netbar" role="status">📡 ইন্টারনেট সংযোগ নেই — উত্তর এই ফোনে জমা থাকছে, সংযোগ এলে পাঠানো হবে।</div>
+<button class="totop noprint" id="toTop" type="button" aria-label="ওপরে যাও" hidden>↑</button>
+<div class="modal" id="modal" role="dialog" aria-modal="true"><div class="box" id="modalBox"></div></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>

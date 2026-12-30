@@ -141,7 +141,7 @@
     $('prBox').innerHTML = '<div class="card center"><div style="font-size:42px">🎯</div><h2>অনুশীলন শেষ</h2><div class="score"><div class="big">' + bn(run.right) + '/' + bn(n) + '</div><div class="of">সঠিক</div></div>' +
       (miss.length ? '<p class="mut">' + bn(miss.length) + 'টি প্রশ্ন এখনো বাকি রইল।</p>' : n ? '<p class="mut">সবগুলো ঠিক হয়েছে, দারুণ!</p>' : '') +
       '<div class="acts" style="justify-content:center">' + (miss.length ? '<button class="btn pri" type="button" id="prRe">ভুলগুলো আবার দাও</button>' : '') + '<button class="btn ghost" type="button" id="prBack">ফিরে যাও</button></div></div>';
-    if (n && !miss.length && n >= 5) DR.Fx.confetti(80);
+    if (n && !miss.length && n >= 5) DR.Fx.confetti(40, { dur: 2.4, small: true });   // all right: a small cheer
     run.answered = false;
     DR.on($('prRe'), 'click', function () { P.start(DR.shuffle(miss, String(Date.now()))); });
     $('prBack').onclick = function () { history.back(); };

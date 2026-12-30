@@ -1,5 +1,5 @@
 /* Minimal service worker: lets the site be installed and open offline (shows the last copy). */
-var CACHE = 'dra-v9';
+var CACHE = 'dra-v12';
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(['/', '/css/app.css', '/img/logo-dark.png', '/img/icon-192.png']); }).then(function () { return self.skipWaiting(); }));
 });

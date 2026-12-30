@@ -56,6 +56,7 @@
     Promise.all([API.query('results', [['examId', '==', x._id]]), API.get('marks/' + x._id)]).then(function (r) {
       DR.rankList(r[0]);
       var parts = x.parts, m = (r[1] && r[1].m) || {}, changed = {};
+      DR.guard = function () { return Object.keys(changed).length ? '<h2>সেভ না করে যাবেন?</h2><p>বসানো নতুন নম্বরগুলো হারিয়ে যাবে।</p>' : ''; };
       // only the attempts that count for merit; practice and repeat attempts carry no written marks
       var L = r[0].filter(function (z) { return z._rank; }).sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
       function old(uid, i) { var v = (m[uid] || {})['p' + (i + 1)]; return v == null ? '' : v; }

@@ -60,6 +60,7 @@ async function newPage(ctx) {
   return page;
 }
 const tsv = (now, plusMin) => new Date(now + plusMin * 60000 + 6 * 3600e3).toISOString().slice(0, 16);
+const op = async (page, id, name) => { await page.evaluate(([i, n]) => { const b = document.querySelector('[data-ex="' + i + '"][data-op="' + n + '"]'); const d = b && b.closest('details'); if (d) d.open = true; }, [id, name]); await page.click('[data-ex="' + id + '"][data-op="' + name + '"]'); };
 const shot = async (page, n, full) => { await page.bringToFront(); await page.waitForTimeout(450); return page.screenshot({ path: path.join(SHOTS, n + '.png'), fullPage: !!full }); };
 
 (async () => {
@@ -112,11 +113,13 @@ const shot = async (page, n, full) => { await page.bringToFront(); await page.wa
   await ad.selectOption('#eVis', 'batch');
   await ad.check('input[name="eB"]');
   await ad.selectOption('#eRank', 'manual');
-  await ad.fill('#eExtras', 'কলেজের নাম | text | হ্যাঁ');
+  await ad.click('button:has-text("+ প্রশ্ন যোগ করুন")');
+  const xr = ad.locator('#edBody .srow').last();
+  await xr.locator('input.inp').first().fill('কলেজের নাম'); await xr.locator('select').selectOption('text'); await xr.locator('input[type=checkbox]').check();
   await shot(ad, '02-admin-settings', true);
   await ad.click('#edNext2');
   await ad.waitForSelector('#edPub');
-  await ad.click('#edPub');
+  if (await ad.isVisible('#shNo')) await ad.check('#shNo'); await ad.click('#edPub');
   await ad.waitForFunction(() => document.querySelector('.ecard'));
   const ex = S.query('exams', [])[0];
   ok(ex && ex.status === 'published' && ex.totalQ === 4 && ex.sections.length === 2 && ex.sections[1].title === 'ইংরেজি', 'exam saved ' + JSON.stringify(ex && ex.sections));
@@ -130,7 +133,7 @@ const shot = async (page, n, full) => { await page.bringToFront(); await page.wa
   await ad.fill('#eName', 'বিইউপি মডেল ২'); await ad.press('#eName', 'Tab'); await ad.fill('#eSlug', 'bup-2');
   await ad.fill('#eStart', tsv(now, 95)); await ad.fill('#eEnd', tsv(now, 300)); await ad.fill('#eMin', '10');
   await ad.selectOption('#eVis', 'open');
-  await ad.click('#edNext2'); await ad.click('#edPub');
+  await ad.click('#edNext2'); if (await ad.isVisible('#shNo')) await ad.check('#shNo'); await ad.click('#edPub');
   await ad.waitForFunction(() => document.querySelectorAll('.ecard').length === 2);
   await shot(ad, '03-admin-exams', true);
   if (process.env.DBG) console.log('SLUGS', JSON.stringify(S.query('slugs', [])), JSON.stringify(S.query('exams', []).map(e => [e._id, e.slug, e.status, e.start])));
@@ -146,7 +149,7 @@ const shot = async (page, n, full) => { await page.bringToFront(); await page.wa
   await st.waitForSelector('#s-auth.on');
   await st.fill('#lPhone', '01712345678'); await st.fill('#lPin', '1234'); await st.click('#lBtn');
   await st.waitForSelector('#setpinBox:not(.hide)');
-  await st.fill('#spName', 'রহিম'); await st.fill('#spPin', '4321'); await st.fill('#spPin2', '4321'); await st.click('#spBtn');
+  await st.fill('#spName', 'রহিম'); await st.fill('#spPin', '482619'); await st.fill('#spPin2', '482619'); await st.click('#spBtn');
   await st.waitForSelector('#s-dash.on');
   ok((await st.textContent('#dNow')).includes('ঢাবি খ মডেল টেস্ট ১'), 'dashboard shows batch exam');
   await st.waitForTimeout(1100);
@@ -225,13 +228,13 @@ const shot = async (page, n, full) => { await page.bringToFront(); await page.wa
   ok((await ad.textContent('#rsT')).includes('রহিম উদ্দিন'), 'admin results');
   await shot(ad, '12-admin-results', true);
   await ad.click('#rsBack');
-  await ad.click(`[data-ex="${ex._id}"][data-op="stats"]`);
+  await op(ad, ex._id, 'stats');
   await ad.waitForSelector('#stBack');
   await shot(ad, '13-admin-stats', true);
   await ad.click('#stBack');
-  await ad.click(`[data-ex="${ex._id}"][data-op="rank"]`);
+  await op(ad, ex._id, 'rank');
   await ad.waitForFunction(id => { const b = document.querySelector(`[data-ex="${id}"][data-op="rank"]`); return b && /লুকান/.test(b.textContent); }, ex._id);
-  await ad.click(`[data-ex="${ex._id}"][data-op="key"]`);
+  await op(ad, ex._id, 'key');
   await ad.waitForFunction(id => { const b = document.querySelector(`[data-ex="${id}"][data-op="key"]`); return b && /বন্ধ/.test(b.textContent); }, ex._id);
   ok(S.get('ranks/' + ex._id) && S.get('ranks/' + ex._id).list.length === 1, 'ranks written on publish');
 

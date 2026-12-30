@@ -14,14 +14,18 @@
   ];
 
   // ───────── login ─────────
-  A.open = function () {
+  // routes: /admin, /admin/<tab>, /admin/new, /admin/exam/<id>/<results|marks|stats|weak|edit>
+  var cur = [], fromList = false, admUid = '';
+  A.open = function (sub) {
+    cur = (sub || []).slice();
     DR.setTitle('অ্যাডমিন প্যানেল');
-    DR.loading('fetch', 'অ্যাডমিন প্যানেল খোলা হচ্ছে…');
     var u = API.user();
+    if (D && u && !u.anon && u.uid === admUid) { DR.Student.showWho(); render(); return; }    // moving inside the panel: no reload
+    DR.loading('fetch', 'অ্যাডমিন প্যানেল খোলা হচ্ছে…');
     if (!u || u.anon) { DR.show('s-alogin'); DR.Student.showWho(); return; }
     API.get('admins/' + u.uid).then(function (ad) {
       if (!ad) { DR.show('s-alogin'); $('aErr').textContent = 'এই অ্যাকাউন্ট অ্যাডমিন নয়।'; return; }
-      DR.adminName = ad.name || u.email; adm = ad; DR.Student.showWho(); load(); if (!ad.shareMail) shareKnown().then(function (m) { if (m === 'owner' && D && tab === 'exams' && !ed && $('exNew')) exams(); });
+      DR.adminName = ad.name || u.email; adm = ad; admUid = u.uid; DR.Student.showWho(); load(); if (!ad.shareMail) shareKnown().then(function (m) { if (m === 'owner' && D && tab === 'exams' && !ed && $('exNew')) exams(); });
     }).catch(function (e) { DR.fail('খোলা গেল না', DR.msg(e), A.open); });
   };
   DR.on($('aBtn'), 'click', function () {
@@ -48,8 +52,11 @@
   }
   function patchStudent(uid, data) { (ST || []).forEach(function (s) { if (s._id === uid) Object.assign(s, data); }); }
   // shared with the other admin files
-  A.x = { data: function () { return D; }, body: body, render: function () { render(); }, bname: bname, checks: checks, checked: checked, students: needStudents, load: load, tab: function () { return tab; },
-    newExam: function (q, sections) { tab = 'exams'; render(); editor(null); ed.q = q; ed.sections = sections; draw(); } };
+  // back to the exam list from a sub-page: a real history step when we came from the list, else replace
+  function toList() { var f = fromList; fromList = false; cur = ['exams']; tab = 'exams'; ed = null; DR.guard = null; if (f && history.state && history.state.i) history.back(); else DR.go('/admin/exams', true); }
+  function openSub(id, op) { fromList = true; DR.go('/admin/exam/' + id + '/' + op); }
+  A.x = { data: function () { return D; }, body: body, render: toList, refresh: function () { render(); }, bname: bname, checks: checks, checked: checked, students: needStudents, load: load, tab: function () { return tab; },
+    newExam: function (q, sections) { fromList = true; cur = ['new']; history.pushState({}, '', '/admin/new'); tab = 'exams'; render(); ed.q = q; ed.sections = sections; draw(); } };
   function bname(id) { var b = D.batches.filter(function (x) { return x._id === id; })[0]; return b ? b.name : id; }
   function checks(name, sel) {
     if (!D.batches.length) return '<p class="hint">এখনো কোনো ব্যাচ নেই — "ব্যাচ" ট্যাব থেকে বানান।</p>';
@@ -59,22 +66,35 @@
   function siteLink(slug) { return location.origin + '/' + slug; }
 
   var TABS = [['exams', 'পরীক্ষা'], ['students', 'ছাত্র'], ['batches', 'ব্যাচ'], ['guests', 'বাইরের'], ['notices', 'নোটিশ'], ['report', 'রিপোর্ট'], ['bank', 'প্রশ্ন ব্যাংক'], ['settings', 'সেটিংস']];
+  var ICON = { exams: '📝', students: '👥', batches: '🗂️', guests: '🌐', notices: '📢', report: '📈', bank: '🏦', settings: '⚙️' };
   function render() {
     var pend = ST ? ST.filter(function (s) { return s.status === 'pending'; }).length : D.pending;
-    $('s-admin').innerHTML = '<div class="tabs atabs" id="aTabs">' + TABS.map(function (t) {
-      return '<button type="button" data-t="' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '">' + t[1] + (t[0] === 'students' && pend ? ' (' + bn(pend) + ')' : '') + '</button>';
-    }).join('') + '</div><div id="aBody"></div>';
-    var open = { exams: exams, students: students, batches: batches, guests: guests, notices: notices, report: A.report, bank: A.bank, settings: settings }[tab], t0 = tab;
-    if (!ST && /^(students|batches|report)$/.test(tab)) {
+    var view = null, isTab = TABS.some(function (t) { return t[0] === cur[0]; });
+    if (isTab) tab = cur[0];
+    else if (cur[0] === 'new') { tab = 'exams'; view = function () { if (!ed || ed.x) editor(null); else draw(); }; }
+    else if (cur[0] === 'exam') {
+      var x = D.exams.filter(function (z) { return z._id === cur[1]; })[0], op = cur[2];
+      tab = 'exams';
+      if (!x || !/^(results|marks|stats|weak|edit)$/.test(op)) { DR.toast('পাতাটা পাওয়া যায়নি — পরীক্ষার তালিকা দেখানো হচ্ছে'); cur = ['exams']; history.replaceState(history.state, '', '/admin/exams'); }
+      else view = op === 'edit' ? function () { if (!ed || !ed.x || ed.x._id !== x._id) editor(x); else draw(); } : function () { A[op](x); };
+    }
+    if (!view) ed = null;
+    $('s-admin').innerHTML = '<nav class="tabs atabs" id="aTabs" aria-label="অ্যাডমিন বিভাগ">' + TABS.map(function (t) {
+      return '<button type="button" data-t="' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '"' + (tab === t[0] ? ' aria-current="page"' : '') + '><i aria-hidden="true">' + ICON[t[0]] + '</i>' + t[1] + (t[0] === 'students' && pend ? ' <span class="tc warn">' + bn(pend) + '</span>' : '') + '</button>';
+    }).join('') + '</nav><div id="aBody"></div>';
+    var open = view || { exams: exams, students: students, batches: batches, guests: guests, notices: notices, report: A.report, bank: A.bank, settings: settings }[tab], t0 = tab;
+    DR.setTitle('অ্যাডমিন · ' + TABS.filter(function (t) { return t[0] === tab; })[0][1]);
+    if (!view && !ST && /^(students|batches|report)$/.test(tab)) {
       body(DR.scene('fetch', 'ছাত্রদের তালিকা আনা হচ্ছে…'));
       needStudents().then(function () { if (tab === t0) render(); }, function (e) { if (tab === t0) body('<div class="card">' + esc(DR.msg(e)) + '</div>'); });
     } else open();
     DR.show('s-admin', true);
   }
   DR.on($('s-admin'), 'click', function (e) {
-    var t = e.target.getAttribute && e.target.getAttribute('data-t');
-    if (t && e.target.parentNode.id === 'aTabs') { tab = t; ed = null; render(); }
+    var bt = e.target.closest ? e.target.closest('#aTabs [data-t]') : null;
+    if (bt) { var t = bt.getAttribute('data-t'); if (ed && !confirmLeave(function () { DR.go('/admin/' + t, true); })) return; DR.go('/admin/' + t, true); }
   });
+  function confirmLeave(go) { var m = DR.guard && DR.guard(); if (!m) return true; DR.confirm(m, 'হ্যাঁ, বের হন', function () { DR.guard = null; ed = null; go(); }, true); return false; }
   function body(h) { $('aBody').innerHTML = h; }
   function act(fn) {           // run a write, toast, reload
     return function () {
@@ -86,9 +106,21 @@
 
   // ═════════ EXAMS ═════════
   function exams() {
-    var h = '<div class="arow" style="margin-bottom:12px"><button class="btn pri" id="exNew" type="button">+ নতুন পরীক্ষা</button><span class="mut small">প্রশ্ন Excel/CSV থেকে, বা Google Sheet থেকে কপি-পেস্ট করে</span></div>';
-    if (!D.exams.length) h += '<div class="card empty">এখনো কোনো পরীক্ষা নেই।</div>';
-    D.exams.forEach(function (x) {
+    var n = { live: 0, upcoming: 0, ended: 0, draft: 0 }, pend = ST ? ST.filter(function (z) { return z.status === 'pending'; }).length : D.pending;
+    D.exams.forEach(function (x) { if (x.status !== 'published') n.draft++; else n[x.start ? DR.phase(x) : 'upcoming']++; });
+    var h = '<div class="aover">' + [['live', '🔴 চলছে'], ['upcoming', '⏳ আসন্ন'], ['ended', '✅ শেষ'], ['draft', '📝 খসড়া']].map(function (z) {
+      return '<button type="button" class="ov' + (exF === z[0] ? ' on' : '') + '" data-exf="' + z[0] + '" aria-pressed="' + (exF === z[0]) + '"><b>' + bn(n[z[0]]) + '</b><span>' + z[1] + '</span></button>';
+    }).join('') + '</div>' +
+      (pend ? '<div class="note warn on arow">👥 <span style="flex:1">' + bn(pend) + ' জন নতুন ছাত্র অনুমোদনের অপেক্ষায়</span><a class="btn warn sm" data-go href="/admin/students">দেখুন</a></div>' : '') +
+      '<div class="arow" style="margin-bottom:12px"><button class="btn pri" id="exNew" type="button">+ নতুন পরীক্ষা</button><input class="inp" id="exQ" type="search" placeholder="পরীক্ষার নাম খুঁজুন" aria-label="পরীক্ষার নাম খুঁজুন" value="' + esc(exQ) + '"></div>';
+    var L = D.exams.filter(function (x) {
+      var k = x.status !== 'published' ? 'draft' : x.start ? DR.phase(x) : 'upcoming';
+      return (!exF || k === exF) && (!exQ || (x.name || '').toLowerCase().indexOf(exQ.toLowerCase()) >= 0);
+    });
+    if (!D.exams.length) h += '<div class="card empty">এখনো কোনো পরীক্ষা নেই। "+ নতুন পরীক্ষা" চেপে Excel বা Google Sheet থেকে প্রশ্ন আনুন।</div>';
+    else if (!L.length) h += '<div class="card empty">এই বাছাইয়ে কোনো পরীক্ষা নেই। <button class="btn ghost sm" type="button" data-exf="">সব দেখান</button></div>';
+    if (exF || exQ) h += '<p class="mut small">' + bn(L.length) + 'টি দেখানো হচ্ছে · <a href="#" data-exf="">সব দেখান</a></p>';
+    L.forEach(function (x) {
       var ph = x.start ? DR.phase(x) : 'upcoming', st = x.stats || {};
       h += '<div class="ecard ' + ph + '"><h2>' + esc(x.name || '(নামহীন)') + '</h2>' +
         '<div class="when">' + DR.label(x.start) + ' – ' + DR.label(x.end) + ' · ' + bn(x.minutes || 0) + ' মিনিট · ' + bn(x.totalQ || 0) + 'টি প্রশ্ন</div>' +
@@ -102,17 +134,36 @@
         '<p class="small" style="margin:6px 0">মেধাতালিকায় <b>' + bn(st.ranked || 0) + '</b> জন · মোট জমা ' + bn(st.attempts || 0) + ' · গড় ' + DR.num(st.avg || 0) + (st.at ? ' <span class="mut">(হিসাব ' + DR.label(st.at) + ')</span>' : '') + '</p>' +
         ((x.parts || []).length ? '<p class="small" style="margin:6px 0">' + esc(x.parts.map(function (p) { return p.t; }).join(', ')) + ' নম্বর: ' + (x.partsOn ? '<b>ফলাফলে যোগ হয়েছে</b>' : 'এখনো যোগ হয়নি') + '</p>' : '') +
         (x.slug ? '<div class="linkbox"><input class="inp" readonly value="' + esc(siteLink(x.slug)) + '" onclick="this.select()"><button class="btn pri sm" type="button" data-copy="' + esc(siteLink(x.slug)) + '">📋 কপি</button></div>' : '') +
-        '<div class="acts">' + [
-          ['edit', '✏️ সম্পাদনা'], [x.status === 'published' ? 'unpub' : 'pub', x.status === 'published' ? '📝 খসড়ায় নিন' : '🚀 প্রকাশ করুন'],
-          ['onoff', x.on ? '⏸ বন্ধ করুন' : '▶ চালু করুন'],
-          ['results', '📋 রেজাল্ট'], ['marks', '✍️ লিখিত নম্বর'], ['stats', '📊 বিশ্লেষণ'], ['weak', '📉 ফেল ও দুর্বল'],
-          ['rank', DR.rankOpen(x) ? '🙈 র‍্যাঙ্কিং লুকান' : '🏆 র‍্যাঙ্কিং প্রকাশ'], ['key', DR.keyOpen(x) ? '🔒 উত্তরপত্র বন্ধ' : '📖 উত্তরপত্র খুলুন'],
-          (x.rankPub || x.keyPub) ? ['auto', '↩️ নিয়মমতো'] : null,
-          ['extend', '⏱ সময় বাড়ান'], ['regrade', '🔁 আবার হিসাব'], ['print', '🖨️ উত্তরপত্র PDF'], ['form', '📗 শিট ও ফর্ম'], ['del', '🗑️ মুছুন']
-        ].filter(Boolean).map(function (b) { return '<button class="btn ghost sm" type="button" data-ex="' + x._id + '" data-op="' + b[0] + '">' + b[1] + '</button>'; }).join('') + '</div></div>';
+        actions(x, ph) + '</div>';
     });
     body(h);
-    $('exNew').onclick = function () { editor(null); };
+    $('exNew').onclick = function () { fromList = true; DR.go('/admin/new'); };
+    $('exQ').oninput = function () { exQ = this.value; var c = this.selectionStart; exams(); var q = $('exQ'); q.focus(); try { q.setSelectionRange(c, c); } catch (e) {} };
+  }
+  var exF = '', exQ = '';
+  DR.on($('s-admin'), 'click', function (e) {
+    var f = e.target.closest ? e.target.closest('[data-exf]') : null; if (!f) return;
+    e.preventDefault(); var v = f.getAttribute('data-exf'); exF = exF === v ? '' : v; if (!v) exQ = ''; exams();
+  });
+  // the few everyday actions stay in view; the rest are grouped in "more"
+  function actions(x, ph) {
+    function btn(op, t, cls) { return '<button class="btn ' + (cls || 'ghost') + ' sm" type="button" data-ex="' + x._id + '" data-op="' + op + '">' + t + '</button>'; }
+    var main = [btn('results', '📋 রেজাল্ট', 'pri'), btn('edit', '✏️ সম্পাদনা')];
+    if (x.status !== 'published') main.push(btn('pub', '🚀 প্রকাশ করুন', 'ok'));
+    else if (ph === 'ended' && x.rankMode !== 'never' && !DR.rankOpen(x)) main.push(btn('rank', '🏆 র‍্যাঙ্কিং প্রকাশ', 'ok'));
+    else if (ph === 'live') main.push(btn('extend', '⏱ সময় বাড়ান'));
+    var G = [
+      ['ফলাফল', [['marks', '✍️ লিখিত নম্বর'], ['stats', '📊 বিশ্লেষণ'], ['weak', '📉 ফেল ও দুর্বল'], ['regrade', '🔁 আবার হিসাব']]],
+      ['প্রকাশ ও দেখানো', [x.status === 'published' ? ['unpub', '📝 খসড়ায় নিন'] : null, ['onoff', x.on ? '⏸ বন্ধ করুন' : '▶ চালু করুন'],
+        x.status === 'published' && x.rankMode !== 'never' && !(ph === 'ended' && !DR.rankOpen(x)) ? ['rank', DR.rankOpen(x) ? '🙈 র‍্যাঙ্কিং লুকান' : '🏆 র‍্যাঙ্কিং প্রকাশ'] : null,
+        ['key', DR.keyOpen(x) ? '🔒 উত্তরপত্র বন্ধ' : '📖 উত্তরপত্র খুলুন'], (x.rankPub || x.keyPub) ? ['auto', '↩️ নিয়মমতো'] : null]],
+      ['অন্যান্য', [ph === 'live' ? null : ['extend', '⏱ সময় বাড়ান'], ['print', '🖨️ উত্তরপত্র PDF'], ['form', '📗 শিট ও ফর্ম']]],
+      ['', [['del', '🗑️ মুছুন']]]
+    ];
+    return '<div class="acts">' + main.join('') + '<details class="more"><summary>⋯ আরও কাজ</summary>' + G.map(function (g) {
+      var L = g[1].filter(Boolean); if (!L.length) return '';
+      return '<div class="mgrp' + (g[0] ? '' : ' danger') + '">' + (g[0] ? '<span>' + g[0] + '</span>' : '') + L.map(function (z) { return btn(z[0], z[1], z[0] === 'del' ? 'ghost dan-t' : ''); }).join('') + '</div>';
+    }).join('') + '</details></div>';
   }
   // sheet & form of an exam: direct links, or what is going on in the background
   function sheetRow(x) {
@@ -173,7 +224,7 @@
     }).catch(function (e) { var m = DR.msg(e); DR.toast('⚠️ ' + m, 5000); OPS.form(x); });
   }
   var OPS = {
-    edit: function (x) { editor(x); },
+    edit: function (x) { openSub(x._id, 'edit'); },
     pub: function (x) {
       if (!x.totalQ || !x.slug || !x.start) { DR.toast('আগে প্রশ্ন, ছোট নাম ও সময় দিয়ে সেভ করুন।'); return; }
       function go(mail) {
@@ -251,15 +302,16 @@
         }), true);
       });
     },
-    results: function (x) { A.results(x); },
-    marks: function (x) { A.marks(x); },
-    stats: function (x) { A.stats(x); },
-    weak: function (x) { A.weak(x); }
+    results: function (x) { openSub(x._id, 'results'); },
+    marks: function (x) { openSub(x._id, 'marks'); },
+    stats: function (x) { openSub(x._id, 'stats'); },
+    weak: function (x) { openSub(x._id, 'weak'); }
   };
 
   // ───────── exam editor ─────────
   function editor(x) {
     ed = { x: x || null, id: x ? x._id : API.newId(), step: 1, q: [], k: [], ex: [], sections: [], issues: [], loaded: !x };
+    DR.guard = function () { return ed ? '<h2>সম্পাদনা বাদ দেবেন?</h2><p>সেভ না করা পরিবর্তন হারিয়ে যাবে।</p>' : ''; };
     if (!x) { draw(); return; }
     body(DR.scene('fetch', 'পরীক্ষা খোলা হচ্ছে…'));
     Promise.all([API.get('examQ/' + x._id), API.get('examKey/' + x._id)]).then(function (r) {
@@ -274,7 +326,7 @@
     var h = '<div class="card"><div class="arow" style="margin-bottom:10px"><button class="btn ghost sm" id="edBack" type="button">← পরীক্ষার তালিকা</button><h2 style="margin:0;flex:1">' + (ed.x ? 'সম্পাদনা: ' + esc(ed.x.name) : 'নতুন পরীক্ষা') + '</h2></div>' +
       '<div class="steps">' + st.map(function (s, i) { return '<span class="' + (ed.step === i + 1 ? 'on' : ed.step > i + 1 ? 'done' : '') + '" data-step="' + (i + 1) + '">' + s + '</span>'; }).join('') + '</div><div id="edBody"></div></div>';
     body(h);
-    $('edBack').onclick = function () { DR.confirm('<h2>সম্পাদনা বাদ দেবেন?</h2><p>সেভ না করা পরিবর্তন হারিয়ে যাবে।</p>', 'হ্যাঁ', function () { ed = null; render(); }); };
+    $('edBack').onclick = function () { DR.confirm('<h2>সম্পাদনা বাদ দেবেন?</h2><p>সেভ না করা পরিবর্তন হারিয়ে যাবে।</p>', 'হ্যাঁ', function () { ed = null; toList(); }); };
     document.querySelector('.steps').onclick = function (e) { var s = Number(e.target.getAttribute('data-step')); if (s && (s < ed.step || ed.q.length)) { collect(); ed.step = s; draw(); } };
     [null, stepQ, stepSet, stepPub][ed.step]();
   }
@@ -288,7 +340,9 @@
       '<div id="edPrev"></div>';
     $('edBody').innerHTML = h;
     var drop = $('edDrop'), file = $('edFile');
+    drop.setAttribute('role', 'button'); drop.tabIndex = 0;
     drop.onclick = function () { file.click(); };
+    drop.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); file.click(); } };
     drop.ondragover = function (e) { e.preventDefault(); drop.classList.add('over'); };
     drop.ondragleave = function () { drop.classList.remove('over'); };
     drop.ondrop = function (e) { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) readFile(e.dataTransfer.files[0]); };
@@ -564,7 +618,7 @@
     }).then(function () {
       if (mk) API.hubBeacon('setupExam', { examId: id });
       DR.toast(publish ? '🚀 প্রকাশ হয়েছে' : '💾 সেভ হয়েছে');
-      ed = null; tab = 'exams'; return load(true);
+      ed = null; DR.guard = null; tab = 'exams'; cur = ['exams']; return load(true).then(toList);
     }).catch(function (e) { var s = $('edSaving'); if (s) s.remove(); $('pErr2').textContent = DR.msg(e); });
   }
 

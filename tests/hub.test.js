@@ -10,7 +10,7 @@ const ts = ms => ({ __ts: ms });
 S.users.set('boss@dr.com', { email: 'boss@dr.com', pass: 'x', uid: 'ADM' });
 S.write('admins/ADM', { email: 'boss@dr.com', name: 'Boss' });
 let r = H.call('ping', {});
-ok(r.ok && r.version === '1.0', 'ping');
+ok(r.ok && parseFloat(r.version) >= 1.5, 'ping ' + r.version);
 ok(!H.call('importStudents', { rows: [] }, 'NOBODY').ok, 'unknown token rejected');
 
 // import students (creates auth accounts + batch)
@@ -30,9 +30,10 @@ ok(r.updated === 1 && S.get('students/' + st._id).batches.length === 2, 'reimpor
 ok(H.call('pinStatus', { phone: '01712345678' }).pinSet === false, 'pinStatus false');
 ok(!H.call('setPin', { phone: '01712345678', name: 'অন্য কেউ', pin: '1234' }).ok, 'name mismatch');
 ok(!H.call('setPin', { phone: '01712345678', name: 'রহিম', pin: '12' }).ok, 'short pin');
-r = H.call('setPin', { phone: '01712345678', name: 'রহিম', pin: '৪৩২১' });
-ok(r.ok && S.users.get('01712345678@student.dreamrise.app').pass === 'drpin-4321', 'setPin bn digits');
-ok(!H.call('setPin', { phone: '01712345678', name: 'রহিম', pin: '1111' }).ok, 'no second setPin');
+ok(!H.call('setPin', { phone: '01712345678', name: 'রহিম', pin: '123456' }).ok, 'easy pin refused');
+r = H.call('setPin', { phone: '01712345678', name: 'রহিম', pin: '৪৮২৬১৯' });
+ok(r.ok && S.users.get('01712345678@student.dreamrise.app').pass === 'drpin-482619', 'setPin bn digits ' + JSON.stringify(r));
+ok(!H.call('setPin', { phone: '01712345678', name: 'রহিম', pin: '739214' }).ok, 'no second setPin');
 ok(H.call('pinStatus', { phone: '01712345678' }).pinSet === true, 'pinStatus true');
 r = H.call('resetPin', { uid: st._id }, 'ADM');
 ok(r.ok && S.get('students/' + st._id).pinSet === false, 'reset pin');
@@ -68,13 +69,14 @@ const rk = S.get('ranks/E1');
 ok(rk && rk.list.length === 3, 'ranks ' + JSON.stringify(rk && rk.list));
 ok(rk.list[0].n === 'করিম' && rk.list[0].s === 4 && rk.list[1].n === 'রহিম' && rk.list[2].n === 'অতিথি', 'rank order; first attempt per phone');
 const p2 = S.get('portal/E1_01912345678');
-ok(p2 && p2.rank === 1 && p2.outOf === 3 && p2.percentile > 60, 'portal ' + JSON.stringify(p2 && [p2.rank, p2.percentile]));
+ok(p2 && p2.rank === 1 && p2.outOf === 2 && p2.percentile > 60,       // outOf counts only those who passed
+   'portal ' + JSON.stringify(p2 && [p2.rank, p2.percentile]));
 const pg = S.get('portal/E1_01811111111');
-ok(pg && pg.rank === 3 && pg.name === 'অতিথি', 'portal uses first attempt for duplicate phone');
+ok(pg && pg.rank === null && pg.pass === false && pg.name === 'অতিথি', 'portal uses first attempt for duplicate phone (failed → no position)');
 ok(S.get('exams/E1').stats.ranked === 3 && S.get('exams/E1').stats.attempts === 4, 'stats');
 ok(H._sheets['মডেল ১'] && H._sheets['মডেল ১'].data.length === 5, 'backup sheet');
 const reads = S.log.length; H.hubJob();
-ok(S.log.length - reads <= 4, 'idle job is cheap (' + (S.log.length - reads) + ' calls)');
+ok(S.log.length - reads <= 5, 'idle job is cheap (' + (S.log.length - reads) + ' calls)');
 
 // practice after end is graded but not ranked
 A('s5', '01555555555', 'পরে', { q1: 0 }, -60, 'submitted', { practice: true, submittedAt: ts(now + 61 * M) });

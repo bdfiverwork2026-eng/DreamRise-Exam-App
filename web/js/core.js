@@ -99,18 +99,64 @@
     var el = $('toast'); el.textContent = t; el.classList.add('on');
     clearTimeout(DR._tt); DR._tt = setTimeout(function () { el.classList.remove('on'); }, ms || 2600);
   };
+  // Dialogs sit on their own history entry, so the phone's back button closes the dialog instead of leaving the page.
+  var modalEntry = false, afterClose = null;
+  function pushModal() {
+    if (modalEntry) return;
+    modalEntry = true; history.pushState({ modal: 1, i: (history.state && history.state.i) || 0 }, '', location.href);
+    var b = $('modalBox'); setTimeout(function () { var f = b.querySelector('input:not([disabled]):not([readonly]),select,textarea,button'); if (f && innerWidth >= 700) f.focus({ preventScroll: true }); }, 30);
+  }
+  DR.hideModal = function () { $('modal').classList.remove('on'); };   // no history step (used while routing)
   DR.modal = function (html, onOpen) {
     $('modalBox').innerHTML = html + '<div class="acts" style="justify-content:flex-end"><button class="btn ghost sm" type="button" data-close="1">বন্ধ করুন</button></div>';
-    $('modal').classList.add('on');
+    $('modal').classList.add('on'); pushModal();
     if (onOpen) onOpen($('modalBox'));
   };
-  DR.closeModal = function () { $('modal').classList.remove('on'); };
+  // then (optional) runs once the dialog has gone, after the history step back
+  DR.closeModal = function (then) {
+    DR.hideModal();
+    if (modalEntry && history.state && history.state.modal) { afterClose = then || null; history.back(); }
+    else { modalEntry = false; if (then) then(); }
+  };
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && $('modal').classList.contains('on') && !$('cfYes')) DR.closeModal(); });
+
+  // ── dark / light theme (remembered on this device; follows the phone at first) ──
+  DR.theme = function (t) {
+    if (t) DR.store('dr_theme', t);
+    var dark = document.documentElement.classList.contains('dark');
+    if (t) { dark = t === 'dark'; document.documentElement.classList.toggle('dark', dark); }
+    var b = $('themeBtn'); if (b) b.textContent = dark ? '☀️' : '🌙';
+    var m = document.querySelector('meta[name="theme-color"]'); if (m) m.setAttribute('content', dark ? '#0b1220' : '#0f1f3d');
+    return dark;
+  };
+  DR.on($('themeBtn'), 'click', function () { DR.theme(document.documentElement.classList.contains('dark') ? 'light' : 'dark'); });
+  DR.theme();
+
+  // ── wide tables turn into cards on a phone: every cell gets its column's name ──
+  function cardify(root) {
+    if (!root || DR.examRunning) return;
+    [].forEach.call(root.querySelectorAll('table.tbl'), function (t) {
+      var head = t.rows[0]; if (!head || head.cells.length < 5 || head.cells[0].tagName !== 'TH' || t.closest('#s-merit')) return;
+      t.classList.add('cards');
+      for (var i = 1; i < t.rows.length; i++) {
+        var r = t.rows[i]; if (r.cells[0] && r.cells[0].hasAttribute('data-label')) continue;
+        for (var j = 0; j < r.cells.length; j++) r.cells[j].setAttribute('data-label', (head.cells[j] && head.cells[j].textContent.trim()) || '');
+      }
+    });
+  }
+  if (window.MutationObserver) new MutationObserver(function () { cardify($('main')); cardify($('modalBox')); }).observe(document.body, { childList: true, subtree: true });
+
+  // ── offline notice ──
+  function net() { var b = $('netbar'); if (b) b.classList.toggle('hide', navigator.onLine !== false); }
+  window.addEventListener('online', function () { net(); DR.toast('✅ ইন্টারনেট ফিরে এসেছে'); });
+  window.addEventListener('offline', net); net();
   DR.on($('modal'), 'click', function (e) { if (e.target.id === 'modal' || (e.target.getAttribute && e.target.getAttribute('data-close'))) DR.closeModal(); });
   DR.confirm = function (html, yesText, cb, danger) {
     $('modalBox').innerHTML = html + '<div class="acts" style="justify-content:flex-end"><button class="btn ghost" type="button" data-close="1">না</button>' +
       '<button class="btn ' + (danger ? 'dan' : 'pri') + '" type="button" id="cfYes">' + (yesText || 'হ্যাঁ') + '</button></div>';
     $('modal').classList.add('on');
-    $('cfYes').onclick = function () { DR.closeModal(); cb(); };
+    pushModal();
+    $('cfYes').onclick = function () { DR.closeModal(cb); };
   };
 
   // ── errors in plain Bangla ──
@@ -132,12 +178,36 @@
 
   // ── routing ──
   DR.path = function () { return (location.pathname || '/').replace(/\/+$/, '') || '/'; };
-  DR.go = function (p) { history.pushState({}, '', p); DR.route(); };
+  DR.go = function (p, replace) {
+    if (modalEntry) { modalEntry = false; DR.hideModal(); replace = true; }       // never leave a dead dialog entry behind
+    history[replace ? 'replaceState' : 'pushState']({}, '', p); DR.route();
+  };
+  try { history.scrollRestoration = 'manual'; } catch (e) {}
   DR.on(document, 'click', function (e) {
     var a = e.target.closest ? e.target.closest('a[data-go]') : null;
     if (a) { e.preventDefault(); DR.go(a.getAttribute('href')); }
   });
-  window.addEventListener('popstate', function () { if (!DR.examRunning) DR.route(); });
+  // DR.guard: set by a screen with unsaved work → returns a message to confirm before leaving, or ''
+  DR.guard = null;
+  var skipPop = false;
+  window.addEventListener('popstate', function () {
+    if (skipPop) { skipPop = false; return; }
+    if (modalEntry) {                                     // back closed a dialog: stay on the page
+      modalEntry = false; DR.hideModal(); DR._modalPop = true; setTimeout(function () { DR._modalPop = false; }, 0);
+      var f = afterClose; afterClose = null; if (f) f();
+      return;
+    }
+    if (DR.examRunning) return;                           // exam.js asks before leaving
+    var msg = DR.guard && DR.guard();
+    if (msg) {
+      var to = location.pathname + location.search + location.hash;
+      skipPop = true; history.go(1);                      // stay where we were, then ask
+      setTimeout(function () { DR.confirm(msg, 'হ্যাঁ, বের হন', function () { DR.guard = null; DR.go(to, true); }, true); }, 60);
+      return;
+    }
+    DR.route();
+  });
+  window.addEventListener('beforeunload', function (e) { if (!DR.examRunning && DR.guard && DR.guard()) { e.preventDefault(); e.returnValue = ''; } });
 
   // seeded shuffle (same order for one attempt every time)
   DR.shuffle = function (arr, seedStr) {
